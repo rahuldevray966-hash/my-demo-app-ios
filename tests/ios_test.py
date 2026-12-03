@@ -1,108 +1,141 @@
 
-import os
 import json
-import pytest
+import os
+from pathlib import Path
 
+import pytest
 from appium import webdriver
 from appium.options.ios import XCUITestOptions
 
 
-@pytest.fixture
-def driver():
+APPIUM_URL = os.getenv(
+    "PCLOUDY_APPIUM_URL",
+    "https://device.pcloudy.com/appiumcloud/wd/hub",
+)
 
-    config_path = os.path.join(
-        os.path.dirname(__file__),
-        "devices.json"
-    )
+PCLOUDY_USERNAME = os.getenv("PCLOUDY_USERNAME")
+PCLOUDY_API_KEY = os.getenv("PCLOUDY_API_KEY")
 
-    with open(config_path, "r", encoding="utf-8") as file:
-        config = json.load(file)
+APP_NAME = os.getenv(
+    "PCLOUDY_APP_NAME",
+    "MyDemoApp_Resigned1796309001904.ipa",
+)
 
-    username = os.environ.get("PCLOUDY_USERNAME")
-    api_key = os.environ.get("PCLOUDY_API_KEY")
+BUNDLE_ID = os.getenv(
+    "PCLOUDY_BUNDLE_ID",
+    "com.saucelabs.mydemo.app.ios",
+)
 
-    hub_url = os.environ.get(
-        "PCLOUDY_APPIUM_URL",
-        "https://device.pcloudy.com/appiumcloud/wd/hub"
-    )
+DEVICE_NAME = os.getenv(
+    "PCLOUDY_DEVICE_NAME",
+    "APPLE_iPhone15_iOS_26.5.0_f5299",
+)
 
-    app_name = os.environ.get("PCLOUDY_APP_NAME")
+PLATFORM_VERSION = os.getenv("PCLOUDY_PLATFORM_VERSION", "26.5.0")
+APPIUM_VERSION = os.getenv("PCLOUDY_APPIUM_VERSION", "3.8.0")
 
-    if not username:
-        pytest.fail("PCLOUDY_USERNAME missing from GitHub Secrets")
 
-    if not api_key:
-        pytest.fail("PCLOUDY_API_KEY missing from GitHub Secrets")
+def load_device_capabilities():
+    """
+    Load optional capabilities from devices.json.
+    If the file is missing, use default iOS capabilities.
+    """
 
-    if not app_name:
-        pytest.fail("PCLOUDY_APP_NAME missing from GitHub Actions")
+    config_path = Path("devices.json")
 
-    if "pcloudy:options" not in config:
-        config["pcloudy:options"] = {}
+    if config_path.exists():
+        with config_path.open("r", encoding="utf-8") as file:
+            config = json.load(file)
 
-    pcloudy_options = config["pcloudy:options"]
+        # Support either a direct capability object or a nested capabilities object.
+        if isinstance(config, dict) and "capabilities" in config:
+            config = config["capabilities"]
 
-    pcloudy_options["pCloudy_Username"] = username
-    pcloudy_options["pCloudy_ApiKey"] = api_key
-    pcloudy_options["pCloudy_ApplicationName"] = app_name
+        if not isinstance(config, dict):
+            raise ValueError(
+                "devices.json must contain a JSON capabilities object."
+            )
+
+        capabilities = config.copy()
+    else:
+        capabilities = {}
+
+    return capabilities
+
+
+def create_driver():
+    if not PCLOUDY_USERNAME:
+        raise RuntimeError("PCLOUDY_USERNAME environment variable is missing.")
+
+    if not PCLOUDY_API_KEY:
+        raise RuntimeError("PCLOUDY_API_KEY environment variable is missing.")
+
+    if not APP_NAME:
+        raise RuntimeError("PCLOUDY_APP_NAME environment variable is missing.")
+
+    capabilities = load_device_capabilities()
+
+    # Standard Appium / iOS capabilities
+    capabilities["platformName"] = "iOS"
+    capabilities["appium:automationName"] = "XCUITest"
+    capabilities["appium:deviceName"] = DEVICE_NAME
+    capabilities["appium:platformVersion"] = PLATFORM_VERSION
+    capabilities["appium:bundleId"] = BUNDLE_ID
+    capabilities["appium:app"] = APP_NAME
+    capabilities["appium:noReset"] = False
+    capabilities["appium:newCommandTimeout"] = 120
+
+    # pCloudy-specific capabilities
+    capabilities["pCloudy_Username"] = PCLOUDY_USERNAME
+    capabilities["pCloudy_ApiKey"] = PCLOUDY_API_KEY
+    capabilities["pCloudy_ApplicationName"] = APP_NAME
+    capabilities["pCloudy_DeviceName"] = DEVICE_NAME
+    capabilities["pCloudy_AutomationName"] = "XCUITest"
+    capabilities["pCloudy_AppiumVersion"] = APPIUM_VERSION
 
     options = XCUITestOptions()
-    options.load_capabilities(config)
+    options.load_capabilities(capabilities)
 
-    driver = None
+    print("Starting Appium session on pCloudy...")
+    print(f"Appium URL: {APPIUM_URL}")
+    print(f"Device: {DEVICE_NAME}")
+    print(f"iOS Version: {PLATFORM_VERSION}")
+    print(f"App: {APP_NAME}")
+    print(f"Bundle ID: {BUNDLE_ID}")
 
-    try:
-        driver = webdriver.Remote(
-            command_executor=hub_url,
-            options=options
-        )
+    driver = webdriver.Remote(
+        command_executor=APPIUM_URL,
+        options=options,
+    )
 
-        driver.implicitly_wait(10)
+    print("Appium session created successfully.")
+    print(f"Session ID: {driver.session_id}")
 
-        os.makedirs("screenshots", exist_ok=True)
-        os.makedirs("reports", exist_ok=True)
-
-        yield driver
-
-    except Exception:
-        if driver:
-            try:
-                driver.save_screenshot(
-                    "screenshots/ios-test-failure.png"
-                )
-
-                with open(
-                    "reports/failure-page-source.xml",
-                    "w",
-                    encoding="utf-8"
-                ) as file:
-                    file.write(driver.page_source)
-
-            except Exception:
-                pass
-
-        raise
-
-    finally:
-        if driver:
-            driver.quit()
+    return driver
 
 
-def test_ios_app_launch(driver):
+@pytest.fixture
+def driver():
+    appium_driver = create_driver()
+
+    yield appium_driver
+
+    appium_driver.quit()
+
+
+def test_ios_app_launches_successfully(driver):
+    """
+    Verify the app starts successfully on the pCloudy iOS device.
+    """
+
+    assert driver.session_id is not None, "Appium session was not created."
+
+    current_package = driver.capabilities.get("bundleId")
+    print(f"App bundle ID from session: {current_package}")
 
     page_source = driver.page_source
 
-    assert page_source, "App UI source is empty"
+    assert page_source, "App page source is empty. App may not have launched."
 
-    driver.save_screenshot(
-        "screenshots/ios-home-screen.png"
-    )
-
-    with open(
-        "reports/page-source.xml",
-        "w",
-        encoding="utf-8"
-    ) as file:
-        file.write(page_source)
-
-    print("iOS app launched successfully on pCloudy!")
+    print("iOS app launched successfully.")
+    print("Page source retrieved successfully.")
