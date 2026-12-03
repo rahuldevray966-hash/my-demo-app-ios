@@ -1,5 +1,5 @@
 
-name: pCloudy iOS Upload and Appium Test
+name: iOS Appium Test on pCloudy
 
 on:
   push:
@@ -9,200 +9,163 @@ on:
   workflow_dispatch:
     inputs:
       build_run_id:
-        description: "Successful iOS Build Workflow Run ID containing MyDemoApp-iOS-IPA artifact"
-        required: true
+        description: "Successful iOS build workflow Run ID (optional)"
+        required: false
         type: string
 
-permissions:
-  actions: read
-  contents: read
-
 jobs:
-
-  # -----------------------------------------
-  # JOB 1: Download Existing IPA and Upload
-  # -----------------------------------------
-  pcloudy-upload:
+  pcloudy-test:
+    name: Upload IPA and Run Appium Tests
     runs-on: ubuntu-latest
 
+    permissions:
+      contents: read
+      actions: read
+
+    env:
+      PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
+      PCLOUDY_API_KEY: ${{ secrets.PCLOUDY_API_KEY }}
+      PCLOUDY_APPIUM_URL: https://device.pcloudy.com/appiumcloud/wd/hub
+      PCLOUDY_APP_NAME: ${{ vars.PCLOUDY_APP_NAME }}
+      PCLOUDY_BUNDLE_ID: com.saucelabs.mydemo.app.ios
+      PCLOUDY_DEVICE_NAME: APPLE_iPhone15_iOS_26.5.0_f5299
+      PCLOUDY_PLATFORM_VERSION: "26.5.0"
+      PCLOUDY_APPIUM_VERSION: "3.8.0"
+
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find Latest Successful iOS Build
-        id: find-build
-        if: github.event_name == 'push'
+      - name: Find successful build run
+        id: build
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_BUILD_RUN_ID: ${{ inputs.build_run_id }}
         run: |
-          set -euo pipefail
-
-          RUN_ID=$(gh run list \
-            --workflow "ios-build.yml" \
-            --branch main \
-            --status success \
-            --limit 1 \
-            --json databaseId \
-            --jq '.[0].databaseId')
-
-          if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
-            echo "No successful iOS build workflow found"
-            exit 1
-          fi
-
-          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
-
-      - name: Set Build Run ID
-        id: build-id
-        env:
-          MANUAL_RUN_ID: ${{ inputs.build_run_id }}
-          AUTO_RUN_ID: ${{ steps.find-build.outputs.run_id }}
-        run: |
-          set -euo pipefail
-
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            RUN_ID="$MANUAL_RUN_ID"
+          if [ -n "$INPUT_BUILD_RUN_ID" ]; then
+            BUILD_RUN_ID="$INPUT_BUILD_RUN_ID"
           else
-            RUN_ID="$AUTO_RUN_ID"
+            BUILD_RUN_ID=$(gh run list \
+              --workflow "ios-build.yml" \
+              --branch main \
+              --status success \
+              --limit 1 \
+              --json databaseId \
+              --jq '.[0].databaseId')
           fi
 
-          if [ -z "$RUN_ID" ]; then
-            echo "Build Run ID missing"
+          if [ -z "$BUILD_RUN_ID" ] || [ "$BUILD_RUN_ID" = "null" ]; then
+            echo "No successful iOS build run found."
             exit 1
           fi
 
-          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "run_id=$BUILD_RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "Using build run ID: $BUILD_RUN_ID"
 
-      - name: Download Existing iOS IPA Artifact
+      - name: Download IPA artifact
         uses: actions/download-artifact@v4
         with:
           name: MyDemoApp-iOS-IPA
-          path: app
-          run-id: ${{ steps.build-id.outputs.run_id }}
+          path: downloaded-ipa
+          run-id: ${{ steps.build.outputs.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify IPA
+      - name: Find IPA file
+        id: ipa
         run: |
-          set -euo pipefail
+          IPA_PATH=$(find downloaded-ipa -type f -name "*.ipa" | head -n 1)
 
-          test -f app/MyDemoApp.ipa
-          ls -lh app/MyDemoApp.ipa
-
-      - name: Authenticate and Upload IPA to pCloudy
-        id: upload
-        env:
-          PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
-          PCLOUDY_API_KEY: ${{ secrets.PCLOUDY_API_KEY }}
-        run: |
-          set -euo pipefail
-
-          BASE="https://device.pcloudy.com/api"
-
-          if [ -z "$PCLOUDY_USERNAME" ] || [ -z "$PCLOUDY_API_KEY" ]; then
-            echo "Missing pCloudy GitHub Secrets"
+          if [ -z "$IPA_PATH" ]; then
+            echo "IPA file not found in downloaded artifact."
+            find downloaded-ipa -type f
             exit 1
           fi
 
-          echo "Requesting pCloudy token..."
+          echo "ipa_path=$IPA_PATH" >> "$GITHUB_OUTPUT"
+          echo "IPA found: $IPA_PATH"
 
-          HTTP_STATUS=$(curl -sS \
-            -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" \
-            -o auth-response.json \
-            -w "%{http_code}" \
-            "$BASE/access")
-
-          echo "Authentication HTTP status: $HTTP_STATUS"
-
-          if [ "$HTTP_STATUS" != "200" ]; then
-            echo "Authentication failed"
+      - name: Validate pCloudy secrets
+        run: |
+          if [ -z "$PCLOUDY_USERNAME" ]; then
+            echo "PCLOUDY_USERNAME GitHub secret is missing."
             exit 1
           fi
 
-          TOKEN=$(jq -r '.[].token // empty' auth-response.json | head -n 1)
+          if [ -z "$PCLOUDY_API_KEY" ]; then
+            echo "PCLOUDY_API_KEY GitHub secret is missing."
+            exit 1
+          fi
+
+      - name: Get pCloudy access token
+        id: pcloudy-token
+        run: |
+          RESPONSE=$(curl --fail-with-body --silent --show-error \
+            --user "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" \
+            --request GET \
+            "https://device.pcloudy.com/api/access")
+
+          echo "pCloudy access API response received."
+
+          TOKEN=$(echo "$RESPONSE" | jq -r '
+            if type == "array" then .[0].token // empty
+            elif type == "object" then .token // empty
+            else empty end
+          ')
 
           if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
-            echo "pCloudy token missing from response"
+            echo "Could not extract token from pCloudy access response."
+            echo "$RESPONSE" | jq .
             exit 1
           fi
 
-          echo "Authentication successful"
-          echo "Uploading IPA..."
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
 
-          HTTP_STATUS=$(curl -sS -X POST \
-            -F "file=@app/MyDemoApp.ipa" \
-            -F "source_type=raw" \
-            -F "token=$TOKEN" \
-            -F "filter=all" \
-            -o upload-response.json \
-            -w "%{http_code}" \
-            "$BASE/upload_file")
+      - name: Upload IPA to pCloudy
+        id: upload-app
+        run: |
+          RESPONSE=$(curl --fail-with-body --silent --show-error \
+            --request POST \
+            "https://device.pcloudy.com/api/upload_file" \
+            --form "file=@${{ steps.ipa.outputs.ipa_path }}" \
+            --form "source_type=raw" \
+            --form "token=${{ steps.pcloudy-token.outputs.token }}" \
+            --form "filter=all")
 
-          echo "Upload HTTP status: $HTTP_STATUS"
+          echo "pCloudy upload response:"
+          echo "$RESPONSE" | jq .
 
-          if [ "$HTTP_STATUS" != "200" ]; then
-            echo "pCloudy upload failed"
-            jq . upload-response.json || true
-            exit 1
-          fi
+          echo "$RESPONSE" > pcloudy-upload-response.json
 
-          echo "Upload response:"
-          jq . upload-response.json
-
-          echo "IPA upload request completed"
-
-      - name: Save Upload API Response
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: pCloudy-upload-response
-          path: upload-response.json
-          retention-days: 7
-          if-no-files-found: warn
-
-  # -----------------------------------------
-  # JOB 2: Appium Test on pCloudy
-  # -----------------------------------------
-  pcloudy-appium-test:
-    runs-on: ubuntu-latest
-    needs: pcloudy-upload
-
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Install Dependencies
+      - name: Install Appium test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install Appium-Python-Client pytest pytest-html
+          pip install Appium-Python-Client selenium pytest
 
-      - name: Run pCloudy Appium Test
+      - name: Run iOS Appium test on pCloudy
         env:
           PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
           PCLOUDY_API_KEY: ${{ secrets.PCLOUDY_API_KEY }}
           PCLOUDY_APPIUM_URL: https://device.pcloudy.com/appiumcloud/wd/hub
-          PCLOUDY_APP_NAME: ${{ vars.PCLOUDY_APP_NAME || 'MyDemoApp_Resigned1796309001904.ipa' }}
+          PCLOUDY_APP_NAME: ${{ vars.PCLOUDY_APP_NAME }}
+          PCLOUDY_BUNDLE_ID: com.saucelabs.mydemo.app.ios
+          PCLOUDY_DEVICE_NAME: APPLE_iPhone15_iOS_26.5.0_f5299
+          PCLOUDY_PLATFORM_VERSION: "26.5.0"
+          PCLOUDY_APPIUM_VERSION: "3.8.0"
         run: |
-          set -euo pipefail
+          pytest tests/ios_test.py -v --junitxml=pytest-report.xml
 
-          mkdir -p screenshots reports
-
-          pytest tests/ios_test.py \
-            -v \
-            --html=reports/ios-report.html \
-            --self-contained-html
-
-      - name: Upload Appium Observability
+      - name: Upload test reports and pCloudy response
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pCloudy-iOS-Appium-Observability
+          name: pcloudy-ios-test-report
           path: |
-            screenshots/
-            reports/
-          retention-days: 14
+            pytest-report.xml
+            pcloudy-upload-response.json
           if-no-files-found: warn
