@@ -20,7 +20,7 @@ permissions:
 jobs:
 
   # -----------------------------------------
-  # JOB 1: Download Existing IPA
+  # JOB 1: Find Existing Build and Download IPA
   # -----------------------------------------
   pcloudy-upload:
     runs-on: ubuntu-latest
@@ -29,8 +29,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # Push par latest successful build run find karega
-      - name: Find Latest Successful iOS Build Run
+      - name: Find Latest Successful iOS Build
         id: find-build
         if: github.event_name == 'push'
         env:
@@ -47,14 +46,13 @@ jobs:
             --jq '.[0].databaseId')
 
           if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
-            echo "No successful iOS build workflow run found"
+            echo "No successful iOS build workflow found"
             exit 1
           fi
 
           echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
-          echo "Found successful build run: $RUN_ID"
+          echo "Latest successful build run found"
 
-      # Manual run mein user ka diya hua ID use hoga
       - name: Set Build Run ID
         id: build-id
         env:
@@ -87,13 +85,19 @@ jobs:
       - name: Verify IPA
         run: |
           set -euo pipefail
+
+          if [ ! -f app/MyDemoApp.ipa ]; then
+            echo "IPA file not found"
+            ls -la app
+            exit 1
+          fi
+
           ls -lh app/MyDemoApp.ipa
-          test -f app/MyDemoApp.ipa
 
       # -----------------------------------------
-      # JOB 2: Upload IPA to pCloudy
+      # JOB 2: Authenticate and Upload IPA
       # -----------------------------------------
-      - name: Authenticate and Upload IPA
+      - name: Authenticate and Upload IPA to pCloudy
         id: upload
         env:
           PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
@@ -103,27 +107,65 @@ jobs:
 
           BASE="https://device.pcloudy.com/api"
 
-          TOKEN_RESPONSE=$(curl -fsS \
-            -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" \
-            "$BASE/access")
-
-          TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r \
-            'if type=="array" then .[0].token // empty else .token // empty end')
-
-          if [ -z "$TOKEN" ]; then
-            echo "pCloudy authentication failed: token missing"
+          if [ -z "$PCLOUDY_USERNAME" ] || [ -z "$PCLOUDY_API_KEY" ]; then
+            echo "Missing GitHub Secrets: PCLOUDY_USERNAME or PCLOUDY_API_KEY"
             exit 1
           fi
 
-          UPLOAD_RESPONSE=$(curl -fsS -X POST \
+          echo "Requesting pCloudy access token..."
+
+          HTTP_STATUS=$(curl -sS \
+            -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" \
+            -o auth-response.json \
+            -w "%{http_code}" \
+            "$BASE/access")
+
+          echo "Authentication HTTP status: $HTTP_STATUS"
+
+          if [ "$HTTP_STATUS" != "200" ]; then
+            echo "Authentication API request failed"
+            echo "Response structure:"
+            jq 'if type=="array" then map(keys) else keys end' auth-response.json || true
+            exit 1
+          fi
+
+          echo "Checking authentication response structure..."
+
+          jq 'if type=="array" then map(keys) else keys end' auth-response.json
+
+          TOKEN=$(jq -r '.[].token // empty' auth-response.json | head -n 1)
+
+          if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
+            echo "pCloudy authentication failed: token missing"
+            echo "Check username/API key and response structure"
+            exit 1
+          fi
+
+          echo "Access token received successfully"
+
+          echo "Uploading IPA to pCloudy..."
+
+          HTTP_STATUS=$(curl -sS -X POST \
             -F "file=@app/MyDemoApp.ipa" \
             -F "source_type=raw" \
             -F "token=$TOKEN" \
             -F "filter=all" \
+            -o upload-response.json \
+            -w "%{http_code}" \
             "$BASE/upload_file")
 
-          echo "$UPLOAD_RESPONSE" | jq .
-          echo "$UPLOAD_RESPONSE" > upload-response.json
+          echo "Upload HTTP status: $HTTP_STATUS"
+
+          if [ "$HTTP_STATUS" != "200" ]; then
+            echo "pCloudy upload request failed"
+            jq . upload-response.json || true
+            exit 1
+          fi
+
+          echo "Upload response:"
+          jq . upload-response.json
+
+          echo "IPA upload request completed"
 
       - name: Save Upload API Response
         if: always()
@@ -162,6 +204,8 @@ jobs:
           PCLOUDY_APPIUM_URL: https://device.pcloudy.com/appiumcloud/wd/hub
           PCLOUDY_APP_NAME: ${{ vars.PCLOUDY_APP_NAME }}
         run: |
+          set -euo pipefail
+
           mkdir -p screenshots reports
 
           pytest tests/ios_test.py \
