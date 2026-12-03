@@ -20,7 +20,7 @@ permissions:
 jobs:
 
   # -----------------------------------------
-  # JOB 1: Find Existing Build and Download IPA
+  # JOB 1: Download Existing IPA and Upload
   # -----------------------------------------
   pcloudy-upload:
     runs-on: ubuntu-latest
@@ -51,7 +51,6 @@ jobs:
           fi
 
           echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
-          echo "Latest successful build run found"
 
       - name: Set Build Run ID
         id: build-id
@@ -68,7 +67,7 @@ jobs:
           fi
 
           if [ -z "$RUN_ID" ]; then
-            echo "Build Run ID is missing"
+            echo "Build Run ID missing"
             exit 1
           fi
 
@@ -86,17 +85,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ ! -f app/MyDemoApp.ipa ]; then
-            echo "IPA file not found"
-            ls -la app
-            exit 1
-          fi
-
+          test -f app/MyDemoApp.ipa
           ls -lh app/MyDemoApp.ipa
 
-      # -----------------------------------------
-      # JOB 2: Authenticate and Upload IPA
-      # -----------------------------------------
       - name: Authenticate and Upload IPA to pCloudy
         id: upload
         env:
@@ -108,11 +99,11 @@ jobs:
           BASE="https://device.pcloudy.com/api"
 
           if [ -z "$PCLOUDY_USERNAME" ] || [ -z "$PCLOUDY_API_KEY" ]; then
-            echo "Missing GitHub Secrets: PCLOUDY_USERNAME or PCLOUDY_API_KEY"
+            echo "Missing pCloudy GitHub Secrets"
             exit 1
           fi
 
-          echo "Requesting pCloudy access token..."
+          echo "Requesting pCloudy token..."
 
           HTTP_STATUS=$(curl -sS \
             -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" \
@@ -123,27 +114,19 @@ jobs:
           echo "Authentication HTTP status: $HTTP_STATUS"
 
           if [ "$HTTP_STATUS" != "200" ]; then
-            echo "Authentication API request failed"
-            echo "Response structure:"
-            jq 'if type=="array" then map(keys) else keys end' auth-response.json || true
+            echo "Authentication failed"
             exit 1
           fi
-
-          echo "Checking authentication response structure..."
-
-          jq 'if type=="array" then map(keys) else keys end' auth-response.json
 
           TOKEN=$(jq -r '.[].token // empty' auth-response.json | head -n 1)
 
           if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
-            echo "pCloudy authentication failed: token missing"
-            echo "Check username/API key and response structure"
+            echo "pCloudy token missing from response"
             exit 1
           fi
 
-          echo "Access token received successfully"
-
-          echo "Uploading IPA to pCloudy..."
+          echo "Authentication successful"
+          echo "Uploading IPA..."
 
           HTTP_STATUS=$(curl -sS -X POST \
             -F "file=@app/MyDemoApp.ipa" \
@@ -157,7 +140,7 @@ jobs:
           echo "Upload HTTP status: $HTTP_STATUS"
 
           if [ "$HTTP_STATUS" != "200" ]; then
-            echo "pCloudy upload request failed"
+            echo "pCloudy upload failed"
             jq . upload-response.json || true
             exit 1
           fi
@@ -177,7 +160,7 @@ jobs:
           if-no-files-found: warn
 
   # -----------------------------------------
-  # JOB 3: pCloudy Appium Test
+  # JOB 2: Appium Test on pCloudy
   # -----------------------------------------
   pcloudy-appium-test:
     runs-on: ubuntu-latest
@@ -202,7 +185,7 @@ jobs:
           PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
           PCLOUDY_API_KEY: ${{ secrets.PCLOUDY_API_KEY }}
           PCLOUDY_APPIUM_URL: https://device.pcloudy.com/appiumcloud/wd/hub
-          PCLOUDY_APP_NAME: ${{ vars.PCLOUDY_APP_NAME }}
+          PCLOUDY_APP_NAME: ${{ vars.PCLOUDY_APP_NAME || 'MyDemoApp_Resigned1796309001904.ipa' }}
         run: |
           set -euo pipefail
 
