@@ -1,75 +1,78 @@
 
-name: iOS Build Upload Resign and Appium Test
+name: pCloudy iOS Upload and Appium Test
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
+    inputs:
+      build_run_id:
+        description: "Successful iOS Build Workflow Run ID containing MyDemoApp-iOS-IPA artifact"
+        required: true
+        type: string
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
 
-  # 1. Build iOS IPA
-  ios-build:
-    runs-on: macos-15-intel
+  # -----------------------------------------
+  # JOB 1: Build disabled
+  # Existing IPA artifact will be reused
+  # -----------------------------------------
+  # ios-build:
+  #   runs-on: macos-15-intel
+  #   steps:
+  #     - name: Checkout
+  #       uses: actions/checkout@v4
+  #
+  #     - name: Build iOS App
+  #       run: |
+  #         xcodebuild \
+  #           -workspace "My Demo App.xcworkspace" \
+  #           -scheme "My Demo App" \
+  #           -configuration Release \
+  #           -sdk iphoneos \
+  #           -derivedDataPath build \
+  #           CODE_SIGNING_ALLOWED=NO \
+  #           build
+  #
+  #     - name: Package IPA
+  #       run: |
+  #         mkdir -p Payload
+  #         cp -R build/Build/Products/Release-iphoneos/*.app Payload/
+  #         zip -r MyDemoApp.ipa Payload
+  #
+  #     - name: Upload IPA Artifact
+  #       uses: actions/upload-artifact@v4
+  #       with:
+  #         name: MyDemoApp-iOS-IPA
+  #         path: MyDemoApp.ipa
+  #         retention-days: 7
+
+  # -----------------------------------------
+  # JOB 2: Download Existing Artifact
+  # and Upload IPA to pCloudy
+  # -----------------------------------------
+  pcloudy-upload:
+    runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Check Xcode
-        run: xcodebuild -version
-
-      - name: Prepare Configuration
-        run: |
-          cp Config/Local.xcconfig.example Config/Local.xcconfig
-
-      - name: Build iOS App
-        run: |
-          xcodebuild \
-            -workspace "My Demo App.xcworkspace" \
-            -scheme "My Demo App" \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-
-      - name: Package IPA
-        run: |
-          mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/*.app Payload/
-          zip -r MyDemoApp.ipa Payload
-
-      - name: Verify IPA
-        run: |
-          ls -lh MyDemoApp.ipa
-          test -f MyDemoApp.ipa
-
-      - name: Upload IPA Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: MyDemoApp-iOS-IPA
-          path: MyDemoApp.ipa
-          retention-days: 7
-
-  # 2. Upload IPA and resign it on pCloudy
-  pcloudy-upload-resign:
-    runs-on: ubuntu-latest
-    needs: ios-build
-
-    outputs:
-      app_name: ${{ steps.resign.outputs.app_name }}
-
-    steps:
-      - name: Download IPA
+      - name: Download Existing iOS IPA Artifact
         uses: actions/download-artifact@v4
         with:
           name: MyDemoApp-iOS-IPA
           path: app
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify IPA
+        run: |
+          set -euo pipefail
+          ls -lh app/MyDemoApp.ipa
+          test -f app/MyDemoApp.ipa
 
       - name: Authenticate and Upload IPA
         id: upload
@@ -85,11 +88,13 @@ jobs:
             -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" \
             "$BASE/access")
 
-          TOKEN=$(echo "$TOKEN_RESPONSE" | python3 -c \
-            'import sys,json; d=json.load(sys.stdin); print((d.get("result") or {}).get("token") or d.get("token") or "")')
+          echo "Authentication response received"
+
+          TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r \
+            'if type=="array" then .[0].token // empty else .token // empty end')
 
           if [ -z "$TOKEN" ]; then
-            echo "pCloudy authentication failed"
+            echo "pCloudy authentication failed: token missing"
             exit 1
           fi
 
@@ -100,82 +105,28 @@ jobs:
             -F "filter=all" \
             "$BASE/upload_file")
 
-          APP_NAME=$(echo "$UPLOAD_RESPONSE" | python3 -c \
-            'import sys,json; d=json.load(sys.stdin); r=d.get("result") or {}; print(r.get("file") or r.get("name") or d.get("file") or d.get("name") or "")')
+          echo "$UPLOAD_RESPONSE" | jq .
 
-          if [ -z "$APP_NAME" ]; then
-            echo "pCloudy upload failed or returned no app filename"
-            exit 1
-          fi
+          echo "$UPLOAD_RESPONSE" > upload-response.json
 
-          echo "Uploaded IPA: $APP_NAME"
-          echo "app_name=$APP_NAME" >> "$GITHUB_OUTPUT"
+      - name: Save Upload API Response
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pCloudy-upload-response
+          path: upload-response.json
+          retention-days: 7
+          if-no-files-found: warn
 
-      - name: Start iOS Resign
-        id: resign
-        env:
-          PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
-          PCLOUDY_API_KEY: ${{ secrets.PCLOUDY_API_KEY }}
-          UPLOADED_APP: ${{ steps.upload.outputs.app_name }}
-        run: |
-          set -euo pipefail
-
-          BASE="https://device.pcloudy.com/api"
-
-          TOKEN_RESPONSE=$(curl -fsS \
-            -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" \
-            "$BASE/access")
-
-          TOKEN=$(echo "$TOKEN_RESPONSE" | python3 -c \
-            'import sys,json; d=json.load(sys.stdin); print((d.get("result") or {}).get("token") or d.get("token") or "")')
-
-          INIT_RESPONSE=$(curl -fsS -X POST \
-            -H "Content-Type: application/json" \
-            -d "{\"token\":\"$TOKEN\",\"filename\":\"$UPLOADED_APP\"}" \
-            "$BASE/resign/initiate")
-
-          RESIGN_TOKEN=$(echo "$INIT_RESPONSE" | python3 -c \
-            'import sys,json; d=json.load(sys.stdin); r=d.get("result") or {}; print(r.get("resign_token") or "")')
-
-          RESIGNED_APP=$(echo "$INIT_RESPONSE" | python3 -c \
-            'import sys,json; d=json.load(sys.stdin); r=d.get("result") or {}; print(r.get("resign_filename") or "")')
-
-          if [ -z "$RESIGN_TOKEN" ] || [ -z "$RESIGNED_APP" ]; then
-            echo "pCloudy resign initiation failed"
-            exit 1
-          fi
-
-          echo "Resigning: $RESIGNED_APP"
-
-          for i in $(seq 1 120); do
-            PROGRESS=$(curl -fsS -X POST \
-              -H "Content-Type: application/json" \
-              -d "{\"token\":\"$TOKEN\",\"resign_token\":\"$RESIGN_TOKEN\",\"filename\":\"$RESIGNED_APP\"}" \
-              "$BASE/resign/progress")
-
-            STATUS=$(echo "$PROGRESS" | python3 -c \
-              'import sys,json; d=json.load(sys.stdin); r=d.get("result") or {}; print(int(r.get("resign_status") or 0))')
-
-            echo "Resign progress: ${STATUS}%"
-
-            if [ "$STATUS" -ge 100 ]; then
-              echo "app_name=$RESIGNED_APP" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-
-            sleep 15
-          done
-
-          echo "Resign timed out"
-          exit 1
-
-  # 3. Run Appium test against pCloudy
+  # -----------------------------------------
+  # JOB 3: pCloudy Appium Test
+  # -----------------------------------------
   pcloudy-appium-test:
     runs-on: ubuntu-latest
-    needs: pcloudy-upload-resign
+    needs: pcloudy-upload
 
     steps:
-      - name: Checkout
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
       - name: Setup Python
@@ -185,6 +136,7 @@ jobs:
 
       - name: Install Dependencies
         run: |
+          python -m pip install --upgrade pip
           pip install Appium-Python-Client pytest pytest-html
 
       - name: Run pCloudy Appium Test
@@ -192,7 +144,7 @@ jobs:
           PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
           PCLOUDY_API_KEY: ${{ secrets.PCLOUDY_API_KEY }}
           PCLOUDY_APPIUM_URL: https://device.pcloudy.com/appiumcloud/wd/hub
-          PCLOUDY_APP_NAME: ${{ needs.pcloudy-upload-resign.outputs.app_name }}
+          PCLOUDY_APP_NAME: ${{ vars.PCLOUDY_APP_NAME }}
         run: |
           mkdir -p screenshots reports
 
@@ -201,7 +153,7 @@ jobs:
             --html=reports/ios-report.html \
             --self-contained-html
 
-      - name: Upload Observability
+      - name: Upload Appium Observability
         if: always()
         uses: actions/upload-artifact@v4
         with:
