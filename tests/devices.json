@@ -1,0 +1,9 @@
+
+{
+  "platformName": "iOS",
+  "automationName": "XCUITest",
+  "deviceName": "iPhone 15",
+  "platformVersion": "18.6",
+  "appiumVersion": "2",
+  "newCommandTimeout": 120
+}
