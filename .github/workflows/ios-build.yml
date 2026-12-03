@@ -26,7 +26,7 @@ jobs:
       PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
       PCLOUDY_API_KEY: ${{ secrets.PCLOUDY_API_KEY }}
       PCLOUDY_APPIUM_URL: https://device.pcloudy.com/appiumcloud/wd/hub
-      PCLOUDY_APP_NAME: ${{ vars.PCLOUDY_APP_NAME }}
+      PCLOUDY_APP_NAME: MyDemoApp_Resigned1796309001904.ipa
       PCLOUDY_BUNDLE_ID: com.saucelabs.mydemo.app.ios
       PCLOUDY_DEVICE_NAME: APPLE_iPhone15_iOS_26.5.0_f5299
       PCLOUDY_PLATFORM_VERSION: "26.5.0"
