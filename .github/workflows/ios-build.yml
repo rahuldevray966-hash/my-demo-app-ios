@@ -205,8 +205,7 @@ jobs:
       # -------------------------------
       - name: Run pCloudy Appium Tests
         run: |
-          pytest tests/test_ios.py -v --junitxml=pytest-report.xml
-
+          pytest tests/ios_test.py -v --junitxml=pytest-report.xml
       # -------------------------------
       # UPLOAD REPORT
       # -------------------------------
