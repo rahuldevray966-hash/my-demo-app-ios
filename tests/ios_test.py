@@ -8,6 +8,10 @@ from appium import webdriver
 from appium.options.ios import XCUITestOptions
 
 
+# ==============================
+# pCloudy / Appium Configuration
+# ==============================
+
 APPIUM_URL = os.getenv(
     "PCLOUDY_APPIUM_URL",
     "https://device.pcloudy.com/appiumcloud/wd/hub",
@@ -31,9 +35,20 @@ DEVICE_NAME = os.getenv(
     "APPLE_iPhone15_iOS_26.5.0_f5299",
 )
 
-PLATFORM_VERSION = os.getenv("PCLOUDY_PLATFORM_VERSION", "26.5.0")
-APPIUM_VERSION = os.getenv("PCLOUDY_APPIUM_VERSION", "3.8.0")
+PLATFORM_VERSION = os.getenv(
+    "PCLOUDY_PLATFORM_VERSION",
+    "26.5.0",
+)
 
+APPIUM_VERSION = os.getenv(
+    "PCLOUDY_APPIUM_VERSION",
+    "3.8.0",
+)
+
+
+# ==============================
+# Load Optional Device Capabilities
+# ==============================
 
 def load_device_capabilities():
     """
@@ -41,13 +56,12 @@ def load_device_capabilities():
     If the file is missing, use default iOS capabilities.
     """
 
-    config_path = Path("devices.json")
+    config_path = Path(__file__).resolve().parent.parent / "devices.json"
 
     if config_path.exists():
         with config_path.open("r", encoding="utf-8") as file:
             config = json.load(file)
 
-        # Support either a direct capability object or a nested capabilities object.
         if isinstance(config, dict) and "capabilities" in config:
             config = config["capabilities"]
 
@@ -56,22 +70,33 @@ def load_device_capabilities():
                 "devices.json must contain a JSON capabilities object."
             )
 
-        capabilities = config.copy()
-    else:
-        capabilities = {}
+        return config.copy()
 
-    return capabilities
+    print("devices.json not found. Using default capabilities.")
 
+    return {}
+
+
+# ==============================
+# Create Appium Driver
+# ==============================
 
 def create_driver():
+
     if not PCLOUDY_USERNAME:
-        raise RuntimeError("PCLOUDY_USERNAME environment variable is missing.")
+        raise RuntimeError(
+            "PCLOUDY_USERNAME environment variable is missing."
+        )
 
     if not PCLOUDY_API_KEY:
-        raise RuntimeError("PCLOUDY_API_KEY environment variable is missing.")
+        raise RuntimeError(
+            "PCLOUDY_API_KEY environment variable is missing."
+        )
 
     if not APP_NAME:
-        raise RuntimeError("PCLOUDY_APP_NAME environment variable is missing.")
+        raise RuntimeError(
+            "PCLOUDY_APP_NAME environment variable is missing."
+        )
 
     capabilities = load_device_capabilities()
 
@@ -85,7 +110,7 @@ def create_driver():
     capabilities["appium:noReset"] = False
     capabilities["appium:newCommandTimeout"] = 120
 
-    # pCloudy-specific capabilities
+    # pCloudy capabilities
     capabilities["pCloudy_Username"] = PCLOUDY_USERNAME
     capabilities["pCloudy_ApiKey"] = PCLOUDY_API_KEY
     capabilities["pCloudy_ApplicationName"] = APP_NAME
@@ -114,28 +139,44 @@ def create_driver():
     return driver
 
 
+# ==============================
+# Pytest Driver Fixture
+# ==============================
+
 @pytest.fixture
 def driver():
+
     appium_driver = create_driver()
 
-    yield appium_driver
+    try:
+        yield appium_driver
 
-    appium_driver.quit()
+    finally:
+        appium_driver.quit()
 
+
+# ==============================
+# iOS App Launch Test
+# ==============================
 
 def test_ios_app_launches_successfully(driver):
     """
     Verify the app starts successfully on the pCloudy iOS device.
     """
 
-    assert driver.session_id is not None, "Appium session was not created."
+    assert driver.session_id is not None, (
+        "Appium session was not created."
+    )
 
-    current_package = driver.capabilities.get("bundleId")
-    print(f"App bundle ID from session: {current_package}")
+    current_bundle_id = driver.capabilities.get("bundleId")
+
+    print(f"App bundle ID from session: {current_bundle_id}")
 
     page_source = driver.page_source
 
-    assert page_source, "App page source is empty. App may not have launched."
+    assert page_source, (
+        "App page source is empty. App may not have launched."
+    )
 
     print("iOS app launched successfully.")
     print("Page source retrieved successfully.")
