@@ -2,6 +2,10 @@
 name: pCloudy iOS Upload and Appium Test
 
 on:
+  push:
+    branches:
+      - main
+
   workflow_dispatch:
     inputs:
       build_run_id:
@@ -16,42 +20,7 @@ permissions:
 jobs:
 
   # -----------------------------------------
-  # JOB 1: Build disabled
-  # Existing IPA artifact will be reused
-  # -----------------------------------------
-  # ios-build:
-  #   runs-on: macos-15-intel
-  #   steps:
-  #     - name: Checkout
-  #       uses: actions/checkout@v4
-  #
-  #     - name: Build iOS App
-  #       run: |
-  #         xcodebuild \
-  #           -workspace "My Demo App.xcworkspace" \
-  #           -scheme "My Demo App" \
-  #           -configuration Release \
-  #           -sdk iphoneos \
-  #           -derivedDataPath build \
-  #           CODE_SIGNING_ALLOWED=NO \
-  #           build
-  #
-  #     - name: Package IPA
-  #       run: |
-  #         mkdir -p Payload
-  #         cp -R build/Build/Products/Release-iphoneos/*.app Payload/
-  #         zip -r MyDemoApp.ipa Payload
-  #
-  #     - name: Upload IPA Artifact
-  #       uses: actions/upload-artifact@v4
-  #       with:
-  #         name: MyDemoApp-iOS-IPA
-  #         path: MyDemoApp.ipa
-  #         retention-days: 7
-
-  # -----------------------------------------
-  # JOB 2: Download Existing Artifact
-  # and Upload IPA to pCloudy
+  # JOB 1: Download Existing IPA
   # -----------------------------------------
   pcloudy-upload:
     runs-on: ubuntu-latest
@@ -60,12 +29,59 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      # Push par latest successful build run find karega
+      - name: Find Latest Successful iOS Build Run
+        id: find-build
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          RUN_ID=$(gh run list \
+            --workflow "ios-build.yml" \
+            --branch main \
+            --status success \
+            --limit 1 \
+            --json databaseId \
+            --jq '.[0].databaseId')
+
+          if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+            echo "No successful iOS build workflow run found"
+            exit 1
+          fi
+
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "Found successful build run: $RUN_ID"
+
+      # Manual run mein user ka diya hua ID use hoga
+      - name: Set Build Run ID
+        id: build-id
+        env:
+          MANUAL_RUN_ID: ${{ inputs.build_run_id }}
+          AUTO_RUN_ID: ${{ steps.find-build.outputs.run_id }}
+        run: |
+          set -euo pipefail
+
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            RUN_ID="$MANUAL_RUN_ID"
+          else
+            RUN_ID="$AUTO_RUN_ID"
+          fi
+
+          if [ -z "$RUN_ID" ]; then
+            echo "Build Run ID is missing"
+            exit 1
+          fi
+
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+
       - name: Download Existing iOS IPA Artifact
         uses: actions/download-artifact@v4
         with:
           name: MyDemoApp-iOS-IPA
           path: app
-          run-id: ${{ inputs.build_run_id }}
+          run-id: ${{ steps.build-id.outputs.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify IPA
@@ -74,6 +90,9 @@ jobs:
           ls -lh app/MyDemoApp.ipa
           test -f app/MyDemoApp.ipa
 
+      # -----------------------------------------
+      # JOB 2: Upload IPA to pCloudy
+      # -----------------------------------------
       - name: Authenticate and Upload IPA
         id: upload
         env:
@@ -87,8 +106,6 @@ jobs:
           TOKEN_RESPONSE=$(curl -fsS \
             -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" \
             "$BASE/access")
-
-          echo "Authentication response received"
 
           TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r \
             'if type=="array" then .[0].token // empty else .token // empty end')
@@ -106,7 +123,6 @@ jobs:
             "$BASE/upload_file")
 
           echo "$UPLOAD_RESPONSE" | jq .
-
           echo "$UPLOAD_RESPONSE" > upload-response.json
 
       - name: Save Upload API Response
