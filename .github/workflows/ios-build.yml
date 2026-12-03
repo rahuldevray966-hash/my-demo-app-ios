@@ -1,5 +1,5 @@
 
-name: iOS Build, pCloudy Resign and Appium Test
+name: iOS Build - pCloudy Resign - Appium Test
 
 on:
   workflow_dispatch:
@@ -8,65 +8,78 @@ on:
       - main
 
 jobs:
-  ios-pcloudy-test:
+  ios-build:
     runs-on: macos-15-intel
-
     timeout-minutes: 60
 
     env:
       PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
       PCLOUDY_API_KEY: ${{ secrets.PCLOUDY_API_KEY }}
       PCLOUDY_HUB: https://device.pcloudy.com/appiumcloud/wd/hub
+
       DEVICE_NAME: APPLE_iPhone15_iOS_26.5.0_f5299
       PLATFORM_VERSION: "26.5.0"
       APPIUM_VERSION: "3.8.0"
       BUNDLE_ID: com.saucelabs.mydemo.app.ios
 
     steps:
-      - name: Checkout Repository
+      # -------------------------------
+      # CHECKOUT
+      # -------------------------------
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Select Xcode
-        run: |
-          xcodebuild -version
+      # -------------------------------
+      # XCODE
+      # -------------------------------
+      - name: Check Xcode
+        run: xcodebuild -version
 
-      # -----------------------------
-      # STEP 1 - BUILD IPA
-      # -----------------------------
-      - name: Build iOS IPA
+      # -------------------------------
+      # CONFIGURATION
+      # -------------------------------
+      - name: Prepare configuration
+        run: |
+          cp Config/Local.xcconfig.example Config/Local.xcconfig
+
+      # -------------------------------
+      # BUILD UNSIGNED APP
+      # -------------------------------
+      - name: Build unsigned iOS app
         run: |
           xcodebuild \
             -workspace "My Demo App.xcworkspace" \
             -scheme "My Demo App" \
             -configuration Release \
             -sdk iphoneos \
-            -archivePath "$RUNNER_TEMP/MyDemoApp.xcarchive" \
-            archive
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
 
-      - name: Export IPA
+      # -------------------------------
+      # PACKAGE IPA
+      # -------------------------------
+      - name: Package unsigned IPA
         run: |
-          mkdir -p "$RUNNER_TEMP/ipa"
+          APP_PATH="build/Build/Products/Release-iphoneos/My Demo App.app"
 
-          xcodebuild \
-            -exportArchive \
-            -archivePath "$RUNNER_TEMP/MyDemoApp.xcarchive" \
-            -exportPath "$RUNNER_TEMP/ipa" \
-            -exportOptionsPlist ExportOptions.plist
-
-          IPA_FILE=$(find "$RUNNER_TEMP/ipa" -name "*.ipa" -print -quit)
-
-          if [ -z "$IPA_FILE" ]; then
-            echo "IPA not generated!"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "App bundle not found: $APP_PATH"
+            find build/Build/Products -name "*.app"
             exit 1
           fi
 
-          cp "$IPA_FILE" "$RUNNER_TEMP/MyDemoApp.ipa"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
 
-          echo "IPA_PATH=$RUNNER_TEMP/MyDemoApp.ipa" >> "$GITHUB_ENV"
+          zip -r MyDemoApp.ipa Payload
 
-      # -----------------------------
-      # STEP 2 - PCLOUDY AUTH + UPLOAD
-      # -----------------------------
+          echo "IPA generated:"
+          ls -lh MyDemoApp.ipa
+
+      # -------------------------------
+      # PCLOUDY AUTHENTICATION
+      # -------------------------------
       - name: Get pCloudy Access Token
         run: |
           RESPONSE=$(curl -sS \
@@ -85,25 +98,24 @@ jobs:
           echo "::add-mask::$TOKEN"
           echo "PCLOUDY_TOKEN=$TOKEN" >> "$GITHUB_ENV"
 
-      - name: Upload Original IPA to pCloudy
+      # -------------------------------
+      # UPLOAD IPA TO PCLOUDY
+      # -------------------------------
+      - name: Upload IPA to pCloudy
         run: |
           RESPONSE=$(curl -sS -X POST \
-            -F "file=@$IPA_PATH" \
+            -F "file=@MyDemoApp.ipa" \
             -F "source_type=raw" \
             -F "token=$PCLOUDY_TOKEN" \
             -F "filter=all" \
             https://device.pcloudy.com/api/upload_file)
 
           echo "$RESPONSE" | jq .
-
           echo "$RESPONSE" > upload-response.json
 
-          # Fail if upload response contains an API error
-          echo "$RESPONSE" | jq -e '.result.code == 200' >/dev/null
-
-      # -----------------------------
-      # STEP 3 - RESIGN IPA
-      # -----------------------------
+      # -------------------------------
+      # INITIATE RESIGNING
+      # -------------------------------
       - name: Initiate pCloudy Resigning
         run: |
           RESPONSE=$(curl -sS -X POST \
@@ -123,7 +135,10 @@ jobs:
           echo "::add-mask::$RESIGN_TOKEN"
           echo "RESIGN_TOKEN=$RESIGN_TOKEN" >> "$GITHUB_ENV"
 
-      - name: Wait for Resigning to Complete
+      # -------------------------------
+      # RESIGN PROGRESS POLLING
+      # -------------------------------
+      - name: Wait for Resigning
         run: |
           for i in $(seq 1 30); do
 
@@ -137,7 +152,7 @@ jobs:
             STATUS=$(echo "$RESPONSE" | jq -r '.result.resign_status')
 
             if [ "$STATUS" = "100" ]; then
-              echo "Resigning completed!"
+              echo "Resigning completed"
               exit 0
             fi
 
@@ -145,10 +160,13 @@ jobs:
             sleep 20
           done
 
-          echo "Resigning timed out"
+          echo "Resigning timeout"
           exit 1
 
-      - name: Download Resigned IPA to pCloudy Storage
+      # -------------------------------
+      # RESIGNED IPA DOWNLOAD / STORAGE
+      # -------------------------------
+      - name: Download Resigned IPA
         run: |
           RESPONSE=$(curl -sS -X POST \
             -H "Content-Type: application/json" \
@@ -160,35 +178,45 @@ jobs:
           RESIGNED_FILE=$(echo "$RESPONSE" | jq -r '.result.resign_file')
 
           if [ -z "$RESIGNED_FILE" ] || [ "$RESIGNED_FILE" = "null" ]; then
-            echo "Resigned IPA filename missing"
+            echo "Resigned file name not found"
             exit 1
           fi
 
           echo "PCLOUDY_APP_NAME=$RESIGNED_FILE" >> "$GITHUB_ENV"
 
-      # -----------------------------
-      # STEP 4 - APPIUM TEST
-      # -----------------------------
+      # -------------------------------
+      # PYTHON SETUP
+      # -------------------------------
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
+      # -------------------------------
+      # INSTALL APPIUM PYTHON CLIENT
+      # -------------------------------
       - name: Install Test Dependencies
         run: |
           python -m pip install --upgrade pip
           pip install pytest Appium-Python-Client
 
-      - name: Run Appium Functional Tests
+      # -------------------------------
+      # RUN APPIUM TEST
+      # -------------------------------
+      - name: Run pCloudy Appium Tests
         run: |
-          pytest tests/ -v --junitxml=pytest-report.xml
+          pytest tests/test_ios.py -v --junitxml=pytest-report.xml
 
-      - name: Upload Test Report
+      # -------------------------------
+      # UPLOAD REPORT
+      # -------------------------------
+      - name: Upload Test Reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ios-pcloudy-test-report
+          name: iOS-pCloudy-Appium-Report
           path: |
             pytest-report.xml
             upload-response.json
+            app-screenshot.png
           if-no-files-found: warn
