@@ -20,43 +20,72 @@ def driver():
 
     username = os.environ.get("PCLOUDY_USERNAME")
     api_key = os.environ.get("PCLOUDY_API_KEY")
+
     hub_url = os.environ.get(
         "PCLOUDY_APPIUM_URL",
         "https://device.pcloudy.com/appiumcloud/wd/hub"
     )
 
-    if not username or not api_key:
-        pytest.fail(
-            "PCLOUDY_USERNAME or PCLOUDY_API_KEY missing "
-            "from GitHub Secrets"
-        )
-
-    # Add credentials to pCloudy options
-    config["pcloudy:options"]["pCloudy_Username"] = username
-    config["pcloudy:options"]["pCloudy_ApiKey"] = api_key
-
-    # Add uploaded/resigned application name if configured
     app_name = os.environ.get("PCLOUDY_APP_NAME")
 
-    if app_name:
-        config["pcloudy:options"]["pCloudy_ApplicationName"] = app_name
+    if not username:
+        pytest.fail("PCLOUDY_USERNAME missing from GitHub Secrets")
+
+    if not api_key:
+        pytest.fail("PCLOUDY_API_KEY missing from GitHub Secrets")
+
+    if not app_name:
+        pytest.fail("PCLOUDY_APP_NAME missing from GitHub Actions")
+
+    if "pcloudy:options" not in config:
+        config["pcloudy:options"] = {}
+
+    pcloudy_options = config["pcloudy:options"]
+
+    pcloudy_options["pCloudy_Username"] = username
+    pcloudy_options["pCloudy_ApiKey"] = api_key
+    pcloudy_options["pCloudy_ApplicationName"] = app_name
 
     options = XCUITestOptions()
     options.load_capabilities(config)
 
-    driver = webdriver.Remote(
-        command_executor=hub_url,
-        options=options
-    )
+    driver = None
 
-    driver.implicitly_wait(10)
+    try:
+        driver = webdriver.Remote(
+            command_executor=hub_url,
+            options=options
+        )
 
-    os.makedirs("screenshots", exist_ok=True)
-    os.makedirs("reports", exist_ok=True)
+        driver.implicitly_wait(10)
 
-    yield driver
+        os.makedirs("screenshots", exist_ok=True)
+        os.makedirs("reports", exist_ok=True)
 
-    driver.quit()
+        yield driver
+
+    except Exception:
+        if driver:
+            try:
+                driver.save_screenshot(
+                    "screenshots/ios-test-failure.png"
+                )
+
+                with open(
+                    "reports/failure-page-source.xml",
+                    "w",
+                    encoding="utf-8"
+                ) as file:
+                    file.write(driver.page_source)
+
+            except Exception:
+                pass
+
+        raise
+
+    finally:
+        if driver:
+            driver.quit()
 
 
 def test_ios_app_launch(driver):
