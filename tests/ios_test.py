@@ -20,29 +20,26 @@ def driver():
 
     username = os.environ.get("PCLOUDY_USERNAME")
     api_key = os.environ.get("PCLOUDY_API_KEY")
-    hub_url = os.environ.get("PCLOUDY_APPIUM_URL")
+    hub_url = os.environ.get(
+        "PCLOUDY_APPIUM_URL",
+        "https://device.pcloudy.com/appiumcloud/wd/hub"
+    )
 
-    if not username:
-        raise RuntimeError("PCLOUDY_USERNAME GitHub Secret missing")
-
-    if not api_key:
-        raise RuntimeError("PCLOUDY_API_KEY GitHub Secret missing")
-
-    if not hub_url:
-        raise RuntimeError("PCLOUDY_APPIUM_URL is missing")
-
-    app_name = os.environ.get("PCLOUDY_APP_NAME")
-
-    if not app_name:
-        raise RuntimeError(
-            "PCLOUDY_APP_NAME GitHub Variable missing. "
-            "Use the uploaded/resigned IPA name from pCloudy."
+    if not username or not api_key:
+        pytest.fail(
+            "PCLOUDY_USERNAME or PCLOUDY_API_KEY missing "
+            "from GitHub Secrets"
         )
 
-    # pCloudy specific capabilities
-    config["appium:pCloudy_Username"] = username
-    config["appium:pCloudy_ApiKey"] = api_key
-    config["appium:pCloudy_ApplicationName"] = app_name
+    # Add credentials to pCloudy options
+    config["pcloudy:options"]["pCloudy_Username"] = username
+    config["pcloudy:options"]["pCloudy_ApiKey"] = api_key
+
+    # Add uploaded/resigned application name if configured
+    app_name = os.environ.get("PCLOUDY_APP_NAME")
+
+    if app_name:
+        config["pcloudy:options"]["pCloudy_ApplicationName"] = app_name
 
     options = XCUITestOptions()
     options.load_capabilities(config)
@@ -64,17 +61,14 @@ def driver():
 
 def test_ios_app_launch(driver):
 
-    # Verify that app session is active and UI is accessible
     page_source = driver.page_source
 
     assert page_source, "App UI source is empty"
 
-    # Save screenshot for observability
     driver.save_screenshot(
         "screenshots/ios-home-screen.png"
     )
 
-    # Save page source
     with open(
         "reports/page-source.xml",
         "w",
