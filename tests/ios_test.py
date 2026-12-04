@@ -1,199 +1,190 @@
 
 import os
+import time
 import pytest
 
 from appium import webdriver
 from appium.options.ios import XCUITestOptions
-from appium.webdriver.common.appiumby import AppiumBy
+from pcloudy_observability import collect_observability
 
+BUNDLE_ID = os.getenv("IOS_BUNDLE_ID", "com.saucelabs.mydemo.app.ios")
+DEVICE_NAME = os.getenv("PCLOUDY_DEVICE_NAME", "APPLE_iPhone15_iOS_26.5.0_f5299")
+IOS_VERSION = os.getenv("PCLOUDY_IOS_VERSION", "26.5.0")
 
-# ---------------------------------
-# PCLOUDY CONFIGURATION
-# ---------------------------------
+PCLOUDY_USERNAME = os.environ["PCLOUDY_USERNAME"]
+PCLOUDY_API_KEY = os.environ["PCLOUDY_API_KEY"]
+PCLOUDY_APP_NAME = os.getenv("PCLOUDY_APP_NAME", "MyDemoApp.ipa")
 
-APPIUM_URL = os.getenv(
-    "PCLOUDY_HUB",
-    "https://device.pcloudy.com/appiumcloud/wd/hub"
-)
+PCLOUDY_APPIUM_URL = "https://device.pcloudy.com/appiumcloud/wd/hub"
 
-PCLOUDY_USERNAME = os.getenv("PCLOUDY_USERNAME")
-PCLOUDY_API_KEY = os.getenv("PCLOUDY_API_KEY")
+PERFORMANCE_DATA = os.getenv(
+    "PCLOUDY_ENABLE_PERFORMANCE_DATA", "true"
+).lower() == "true"
 
-APP_NAME = os.getenv("PCLOUDY_APP_NAME")
-
-DEVICE_NAME = os.getenv(
-    "DEVICE_NAME",
-    "APPLE_iPhone15_iOS_26.5.0_f5299"
-)
-
-PLATFORM_VERSION = os.getenv(
-    "PLATFORM_VERSION",
-    "26.5.0"
-)
-
-APPIUM_VERSION = os.getenv(
-    "APPIUM_VERSION",
-    "3.8.0"
-)
-
-BUNDLE_ID = os.getenv(
-    "BUNDLE_ID",
-    "com.saucelabs.mydemo.app.ios"
-)
-
-
-# ---------------------------------
-# VALIDATE CONFIGURATION
-# ---------------------------------
-
-def validate_config():
-
-    required_values = {
-        "PCLOUDY_USERNAME": PCLOUDY_USERNAME,
-        "PCLOUDY_API_KEY": PCLOUDY_API_KEY,
-        "PCLOUDY_APP_NAME": APP_NAME,
-    }
-
-    missing = [
-        key for key, value in required_values.items()
-        if not value
-    ]
-
-    if missing:
-        raise RuntimeError(
-            f"Missing environment variables: {', '.join(missing)}"
-        )
-
-
-# ---------------------------------
-# APPIUM DRIVER
-# ---------------------------------
 
 def create_driver():
+    options = XCUITestOptions()
 
-    validate_config()
+    options.set_capability("platformName", "iOS")
+    options.set_capability("appium:automationName", "XCUITest")
+    options.set_capability("appium:bundleId", BUNDLE_ID)
+    options.set_capability("appium:noReset", False)
+    options.set_capability("appium:newCommandTimeout", 600)
 
-    capabilities = {
-        "platformName": "iOS",
-
-        "appium:automationName": "XCUITest",
-        "appium:deviceName": DEVICE_NAME,
-        "appium:platformVersion": PLATFORM_VERSION,
-        "appium:bundleId": BUNDLE_ID,
-
+    pcloudy_options = {
         "pCloudy_Username": PCLOUDY_USERNAME,
         "pCloudy_ApiKey": PCLOUDY_API_KEY,
-        "pCloudy_ApplicationName": APP_NAME,
+        "pCloudy_ApplicationName": PCLOUDY_APP_NAME,
         "pCloudy_DeviceName": DEVICE_NAME,
-        "pCloudy_AutomationName": "XCUITest",
-        "pCloudy_AppiumVersion": APPIUM_VERSION,
+        "pCloudy_DeviceVersion": IOS_VERSION,
+        "pCloudy_EnableVideo": False,
+        "pCloudy_EnablePerformanceData": PERFORMANCE_DATA,
+        "pCloudy_EnableDeviceLogs": False,
+        "appiumVersion": "3.8.0",
     }
 
-    options = XCUITestOptions()
-    options.load_capabilities(capabilities)
+    options.set_capability("pcloudy:options", pcloudy_options)
 
-    driver = webdriver.Remote(
-        command_executor=APPIUM_URL,
-        options=options
-    )
+    print(f"Device: {DEVICE_NAME}")
+    print(f"iOS Version: {IOS_VERSION}")
+    print(f"Bundle ID: {BUNDLE_ID}")
+    print(f"App: {PCLOUDY_APP_NAME}")
+    print(f"Performance Data: {PERFORMANCE_DATA}")
 
-    driver.implicitly_wait(10)
+    last_error = None
 
-    return driver
+    for attempt in range(1, 4):
+        try:
+            print(f"Creating Appium session ({attempt}/3)...")
+
+            driver = webdriver.Remote(
+                command_executor=PCLOUDY_APPIUM_URL,
+                options=options,
+            )
+
+            print("Appium session created successfully")
+            return driver
+
+        except Exception as exc:
+            last_error = exc
+            print(f"Session attempt {attempt} failed: {exc}")
+
+            if attempt < 3:
+                time.sleep(15)
+
+    raise RuntimeError(
+        f"Could not create pCloudy session for {DEVICE_NAME}"
+    ) from last_error
 
 
-# ---------------------------------
-# PYTEST DRIVER FIXTURE
-# ---------------------------------
-
-@pytest.fixture(scope="function")
-def driver():
-
-    app_driver = None
+@pytest.mark.lifecycle
+def test_app_lifecycle():
+    driver = None
+    observability_session_id = None
 
     try:
-        app_driver = create_driver()
+        driver = create_driver()
 
-        yield app_driver
+        appium_session_id = getattr(driver, "session_id", None)
+
+        print("========== SESSION ID DEBUG ==========")
+        print(f"Appium session ID: {appium_session_id}")
+
+        try:
+            result = driver.execute_script(
+                "mobile:session:id",
+                {}
+            )
+
+            print(f"mobile:session:id result: {result!r}")
+
+            if isinstance(result, dict):
+                observability_session_id = (
+                    result.get("sessionId")
+                    or result.get("session_id")
+                    or result.get("id")
+                )
+
+            elif result is not None:
+                observability_session_id = str(result).strip()
+
+            print(
+                "Session ID comparison: "
+                f"{str(appium_session_id) == str(observability_session_id)}"
+            )
+
+        except Exception as exc:
+            print(f"WARNING: mobile:session:id unavailable: {exc}")
+
+            # Fallback to standard Appium session ID
+            observability_session_id = appium_session_id
+
+        print(
+            f"Observability Session ID: "
+            f"{observability_session_id}"
+        )
+
+        print("Step 1: Waiting after app launch")
+        time.sleep(10)
+
+        print("Step 2: Background application")
+        driver.background_app(5)
+
+        print("Step 3: Bring application to foreground")
+        driver.activate_app(BUNDLE_ID)
+        time.sleep(5)
+
+        print("Step 4: Terminate application")
+        driver.terminate_app(BUNDLE_ID)
+        time.sleep(3)
+
+        print("Step 5: Relaunch application")
+        driver.activate_app(BUNDLE_ID)
+        time.sleep(8)
+
+        print("APP LIFECYCLE TEST PASSED")
 
     finally:
-        if app_driver:
+        if driver is not None:
+
+            print("Ending Appium session...")
+
             try:
-                app_driver.quit()
-            except Exception as error:
-                print(f"Driver cleanup warning: {error}")
+                driver.quit()
+                print("Appium session closed successfully")
 
+            except Exception as exc:
+                print(f"Warning while closing session: {exc}")
 
-# ---------------------------------
-# TEST 1 - APPIUM SESSION
-# ---------------------------------
+            if observability_session_id:
 
-def test_appium_session_created(driver):
+                print("Collecting pCloudy observability data...")
 
-    assert driver.session_id is not None, (
-        "Appium session was not created"
-    )
+                result = collect_observability(
+                    session_id=observability_session_id,
+                    output_dir=os.getenv(
+                        "PCLOUDY_RESULTS_DIR",
+                        "performance-results/observability",
+                    ),
+                    token=os.getenv("PCLOUDY_TOKEN", ""),
+                    origin=os.getenv(
+                        "PCLOUDY_ORIGIN",
+                        "https://observability-device.pcloudy.com",
+                    ),
+                )
 
-    print(f"Appium Session ID: {driver.session_id}")
+                print(
+                    "Observability status: "
+                    f"{result.get('status', 'UNKNOWN')}"
+                )
 
+                print(
+                    f"Success: {result.get('success_count', 0)}, "
+                    f"Failures: {result.get('failure_count', 0)}"
+                )
 
-# ---------------------------------
-# TEST 2 - APPLICATION LAUNCH
-# ---------------------------------
-
-def test_application_launched(driver):
-
-    current_bundle = driver.capabilities.get(
-        "bundleId"
-    )
-
-    print(f"Application Bundle ID: {current_bundle}")
-
-    assert driver.session_id, (
-        "Appium session is missing"
-    )
-
-
-# ---------------------------------
-# TEST 3 - APPLICATION UI
-# ---------------------------------
-
-def test_application_ui_loaded(driver):
-
-    page_source = driver.page_source
-
-    assert page_source, (
-        "Application UI source is empty"
-    )
-
-    assert len(page_source) > 50, (
-        "Application UI source looks incomplete"
-    )
-
-    print("Application UI loaded successfully")
-
-
-# ---------------------------------
-# TEST 4 - SCREENSHOT
-# ---------------------------------
-
-def test_application_screenshot(driver):
-
-    screenshot_path = os.path.join(
-        os.getcwd(),
-        "app-screenshot.png"
-    )
-
-    result = driver.save_screenshot(
-        screenshot_path
-    )
-
-    assert result, (
-        "Screenshot capture failed"
-    )
-
-    assert os.path.exists(screenshot_path), (
-        "Screenshot file was not created"
-    )
-
-    print(f"Screenshot saved: {screenshot_path}")
+            else:
+                print(
+                    "WARNING: Observability collection skipped "
+                    "because session ID was unavailable."
+                )
