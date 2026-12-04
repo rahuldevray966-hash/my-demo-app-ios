@@ -20,8 +20,8 @@ jobs:
         uses: actions/checkout@v4
 
       # --------------------------------------------------
-      # BUILD AND IPA PACKAGING - CURRENTLY DISABLED
-      # Reuse latest successful build artifact instead.
+      # BUILD AND IPA PACKAGING - DISABLED
+      # Reuse latest successful build artifact
       # --------------------------------------------------
 
       # - name: Build iOS App
@@ -50,7 +50,7 @@ jobs:
       #     retention-days: 30
 
       # --------------------------------------------------
-      # FIND LATEST SUCCESSFUL BUILD ARTIFACT AUTOMATICALLY
+      # FIND LATEST SUCCESSFUL IPA ARTIFACT
       # --------------------------------------------------
 
       - name: Find Latest Successful IPA Artifact
@@ -114,7 +114,7 @@ jobs:
             exit 1
           fi
 
-          echo "Existing build IPA artifact is ready."
+          echo "Build artifact is ready."
           ls -lh downloaded-ipa/MyDemoApp.ipa
 
       # --------------------------------------------------
@@ -133,11 +133,12 @@ jobs:
             -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" \
             https://device.pcloudy.com/api/access)
 
-          echo "$RESPONSE" | jq .
+          echo "$RESPONSE" | jq '{code: .result.code}'
 
           TOKEN=$(echo "$RESPONSE" | jq -r '.result.token')
+          CODE=$(echo "$RESPONSE" | jq -r '.result.code')
 
-          if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
+          if [ "$CODE" != "200" ] || [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
             echo "pCloudy authentication failed"
             exit 1
           fi
@@ -146,21 +147,61 @@ jobs:
           echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
 
       # --------------------------------------------------
-      # UPLOAD IPA TO PCLOUDY - DISABLED
-      # Existing MyDemoApp.ipa is reused from pCloudy storage.
+      # CHECK EXISTING IPA AND UPLOAD IF MISSING
       # --------------------------------------------------
 
-      # - name: Upload IPA to pCloudy
-      #   id: upload
-      #   env:
-      #     PCLOUDY_TOKEN: ${{ steps.auth.outputs.token }}
-      #   run: |
-      #     curl -sS -X POST \
-      #       -F "file=@downloaded-ipa/MyDemoApp.ipa" \
-      #       -F "source_type=raw" \
-      #       -F "token=$PCLOUDY_TOKEN" \
-      #       -F "filter=all" \
-      #       https://device.pcloudy.com/api/upload_file
+      - name: Check Existing IPA and Upload If Missing
+        id: upload
+        env:
+          PCLOUDY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -e
+
+          echo "Checking MyDemoApp.ipa on pCloudy..."
+
+          RESPONSE=$(curl -sS \
+            -H "Content-Type:application/json" \
+            -d "{\"token\":\"$PCLOUDY_TOKEN\",\"limit\":100,\"filter\":\"ipa\"}" \
+            https://device.pcloudy.com/api/drive)
+
+          echo "$RESPONSE" | jq '{code: .result.code}'
+
+          CODE=$(echo "$RESPONSE" | jq -r '.result.code')
+
+          if [ "$CODE" != "200" ]; then
+            echo "Failed to get pCloudy app list"
+            exit 1
+          fi
+
+          APP_EXISTS=$(echo "$RESPONSE" | jq -r \
+            '[.result.files[] | select(.file == "MyDemoApp.ipa")] | length')
+
+          if [ "$APP_EXISTS" -gt 0 ]; then
+            echo "MyDemoApp.ipa already exists on pCloudy."
+            echo "Skipping upload."
+            echo "uploaded=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "MyDemoApp.ipa not found. Uploading from GitHub artifact..."
+
+            UPLOAD_RESPONSE=$(curl -sS -X POST \
+              -F "file=@downloaded-ipa/MyDemoApp.ipa" \
+              -F "source_type=raw" \
+              -F "token=$PCLOUDY_TOKEN" \
+              -F "filter=all" \
+              https://device.pcloudy.com/api/upload_file)
+
+            echo "$UPLOAD_RESPONSE" | jq .
+
+            UPLOAD_CODE=$(echo "$UPLOAD_RESPONSE" | jq -r '.result.code')
+
+            if [ "$UPLOAD_CODE" != "200" ]; then
+              echo "pCloudy upload failed"
+              exit 1
+            fi
+
+            echo "IPA upload successful."
+            echo "uploaded=true" >> "$GITHUB_OUTPUT"
+          fi
 
       # --------------------------------------------------
       # RESIGN EXISTING IPA ON PCLOUDY
@@ -180,9 +221,10 @@ jobs:
 
           echo "$RESPONSE" | jq .
 
+          CODE=$(echo "$RESPONSE" | jq -r '.result.code')
           RESIGN_TOKEN=$(echo "$RESPONSE" | jq -r '.result.resign_token')
 
-          if [ -z "$RESIGN_TOKEN" ] || [ "$RESIGN_TOKEN" = "null" ]; then
+          if [ "$CODE" != "200" ] || [ -z "$RESIGN_TOKEN" ] || [ "$RESIGN_TOKEN" = "null" ]; then
             echo "Resign initiation failed"
             exit 1
           fi
@@ -200,7 +242,7 @@ jobs:
           for i in {1..30}; do
             RESPONSE=$(curl -sS -X POST \
               https://device.pcloudy.com/api/resign/progress \
-              -H "Content-Type: application/json" \
+              -H "Content-Type:application/json" \
               -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\",\"resign_token\":\"$RESIGN_TOKEN\"}")
 
             echo "$RESPONSE" | jq .
@@ -229,7 +271,7 @@ jobs:
 
           RESPONSE=$(curl -sS -X POST \
             https://device.pcloudy.com/api/resign/download \
-            -H "Content-Type: application/json" \
+            -H "Content-Type:application/json" \
             -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\",\"resign_token\":\"$RESIGN_TOKEN\"}")
 
           echo "$RESPONSE" | jq .
@@ -246,7 +288,7 @@ jobs:
           echo "Fresh resigned app: $APP_NAME"
 
       # --------------------------------------------------
-      # INSTALL PYTHON DEPENDENCIES
+      # PYTHON DEPENDENCIES
       # --------------------------------------------------
 
       - name: Setup Python
