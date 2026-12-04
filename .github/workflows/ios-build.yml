@@ -14,8 +14,13 @@ permissions:
 jobs:
   ios-appium-test:
     runs-on: macos-15-intel
+    timeout-minutes: 60
 
     steps:
+      # --------------------------------------------------
+      # CHECKOUT REPOSITORY
+      # --------------------------------------------------
+
       - name: Checkout Repository
         uses: actions/checkout@v4
 
@@ -57,8 +62,9 @@ jobs:
         id: find_artifact
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
           REPO="$GITHUB_REPOSITORY"
           CURRENT_RUN="$GITHUB_RUN_ID"
@@ -105,8 +111,9 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify Downloaded IPA
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
           if [ ! -f "downloaded-ipa/MyDemoApp.ipa" ]; then
             echo "MyDemoApp.ipa not found in downloaded artifact"
@@ -126,10 +133,11 @@ jobs:
         env:
           PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
           PCLOUDY_API_KEY: ${{ secrets.PCLOUDY_API_KEY }}
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          RESPONSE=$(curl -sS \
+          RESPONSE=$(curl -fsS \
             -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" \
             https://device.pcloudy.com/api/access)
 
@@ -154,13 +162,14 @@ jobs:
         id: upload
         env:
           PCLOUDY_TOKEN: ${{ steps.auth.outputs.token }}
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
           echo "Checking MyDemoApp.ipa on pCloudy..."
 
-          RESPONSE=$(curl -sS \
-            -H "Content-Type:application/json" \
+          RESPONSE=$(curl -fsS \
+            -H "Content-Type: application/json" \
             -d "{\"token\":\"$PCLOUDY_TOKEN\",\"limit\":100,\"filter\":\"ipa\"}" \
             https://device.pcloudy.com/api/drive)
 
@@ -174,7 +183,7 @@ jobs:
           fi
 
           APP_EXISTS=$(echo "$RESPONSE" | jq -r \
-            '[.result.files[] | select(.file == "MyDemoApp.ipa")] | length')
+            '[.result.files[]? | select(.file == "MyDemoApp.ipa")] | length')
 
           if [ "$APP_EXISTS" -gt 0 ]; then
             echo "MyDemoApp.ipa already exists on pCloudy."
@@ -183,7 +192,7 @@ jobs:
           else
             echo "MyDemoApp.ipa not found. Uploading from GitHub artifact..."
 
-            UPLOAD_RESPONSE=$(curl -sS -X POST \
+            UPLOAD_RESPONSE=$(curl -fsS -X POST \
               -F "file=@downloaded-ipa/MyDemoApp.ipa" \
               -F "source_type=raw" \
               -F "token=$PCLOUDY_TOKEN" \
@@ -211,10 +220,11 @@ jobs:
         id: resign
         env:
           PCLOUDY_TOKEN: ${{ steps.auth.outputs.token }}
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          RESPONSE=$(curl -sS -X POST \
+          RESPONSE=$(curl -fsS -X POST \
             https://device.pcloudy.com/api/resign/initiate \
             -H "Content-Type: application/json" \
             -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\"}")
@@ -236,13 +246,14 @@ jobs:
         env:
           PCLOUDY_TOKEN: ${{ steps.auth.outputs.token }}
           RESIGN_TOKEN: ${{ steps.resign.outputs.resign_token }}
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
           for i in {1..30}; do
-            RESPONSE=$(curl -sS -X POST \
+            RESPONSE=$(curl -fsS -X POST \
               https://device.pcloudy.com/api/resign/progress \
-              -H "Content-Type:application/json" \
+              -H "Content-Type: application/json" \
               -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\",\"resign_token\":\"$RESIGN_TOKEN\"}")
 
             echo "$RESPONSE" | jq .
@@ -266,10 +277,11 @@ jobs:
         env:
           PCLOUDY_TOKEN: ${{ steps.auth.outputs.token }}
           RESIGN_TOKEN: ${{ steps.resign.outputs.resign_token }}
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          RESPONSE=$(curl -sS -X POST \
+          RESPONSE=$(curl -fsS -X POST \
             https://device.pcloudy.com/api/resign/download \
             -H "Content-Type:application/json" \
             -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\",\"resign_token\":\"$RESIGN_TOKEN\"}")
@@ -297,9 +309,25 @@ jobs:
           python-version: "3.11"
 
       - name: Install Dependencies
+        shell: bash
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip
-          pip install Appium-Python-Client pytest
+          python -m pip install Appium-Python-Client pytest
+
+      # --------------------------------------------------
+      # VERIFY TEST FILE
+      # --------------------------------------------------
+
+      - name: Verify iOS Test File
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -f tests/ios_test.py
+
+          echo "iOS test file found."
+          python -m py_compile tests/ios_test.py
 
       # --------------------------------------------------
       # RUN APPIUM TESTS ON PCLOUDY
@@ -309,10 +337,19 @@ jobs:
         env:
           PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
           PCLOUDY_API_KEY: ${{ secrets.PCLOUDY_API_KEY }}
+
           PCLOUDY_APP_NAME: ${{ steps.resigned_app.outputs.app_name }}
+
           PCLOUDY_DEVICE_NAME: APPLE_iPhone15_iOS_26.5.0_f5299
+          PCLOUDY_IOS_VERSION: 26.5.0
           PCLOUDY_APPIUM_VERSION: 3.8.0
+
+          IOS_BUNDLE_ID: com.saucelabs.mydemo.app.ios
+
+        shell: bash
         run: |
+          set -euo pipefail
+
           pytest tests/ios_test.py -v --junitxml=pytest-report.xml
 
       # --------------------------------------------------
@@ -328,5 +365,8 @@ jobs:
             pytest-report.xml
             app-screenshot.png
             upload-response.json
+            resign-initiate.json
+            resign-progress.json
+            resign-download.json
           if-no-files-found: ignore
           retention-days: 30
