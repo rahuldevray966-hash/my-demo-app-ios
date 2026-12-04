@@ -1,9 +1,13 @@
+
 import os
 import time
-import pytest
+import traceback
+from datetime import datetime
 
+import pytest
 from appium import webdriver
 from appium.options.ios import XCUITestOptions
+
 
 BUNDLE_ID = os.getenv(
     "IOS_BUNDLE_ID",
@@ -30,47 +34,158 @@ PCLOUDY_APPIUM_URL = (
 )
 
 
+def get_time():
+    return datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+
+
 def create_driver():
 
     options = XCUITestOptions()
 
     options.set_capability("platformName", "iOS")
     options.set_capability("appium:automationName", "XCUITest")
+    options.set_capability("appium:deviceName", DEVICE_NAME)
+    options.set_capability("appium:platformVersion", IOS_VERSION)
     options.set_capability("appium:bundleId", BUNDLE_ID)
     options.set_capability("appium:noReset", False)
     options.set_capability("appium:newCommandTimeout", 600)
 
-    pcloudy_options = {
-        "pCloudy_Username": PCLOUDY_USERNAME,
-        "pCloudy_ApiKey": PCLOUDY_API_KEY,
-        "pCloudy_ApplicationName": PCLOUDY_APP_NAME,
-        "pCloudy_DeviceName": DEVICE_NAME,
-        "pCloudy_DeviceVersion": IOS_VERSION,
-        "pCloudy_EnableVideo": False,
-        "pCloudy_EnablePerformanceData": True,
-        "pCloudy_EnableDeviceLogs": False,
-        "appiumVersion": "3.8.0",
-    }
-
     options.set_capability(
-        "pcloudy:options",
-        pcloudy_options
+        "pCloudy_Username",
+        PCLOUDY_USERNAME
     )
 
-    print(f"Device: {DEVICE_NAME}")
-    print(f"iOS Version: {IOS_VERSION}")
-    print(f"Bundle ID: {BUNDLE_ID}")
-    print(f"Application: {PCLOUDY_APP_NAME}")
+    options.set_capability(
+        "pCloudy_ApiKey",
+        PCLOUDY_API_KEY
+    )
+
+    options.set_capability(
+        "pCloudy_ApplicationName",
+        PCLOUDY_APP_NAME
+    )
+
+    options.set_capability(
+        "pCloudy_DeviceName",
+        DEVICE_NAME
+    )
+
+    options.set_capability(
+        "pCloudy_DeviceVersion",
+        IOS_VERSION
+    )
+
+    options.set_capability(
+        "pCloudy_EnablePerformanceData",
+        True
+    )
+
+    options.set_capability(
+        "pCloudy_EnableVideo",
+        True
+    )
+
+    options.set_capability(
+        "pCloudy_EnableDeviceLogs",
+        True
+    )
+
+    options.set_capability(
+        "pCloudy_DurationInMinutes",
+        15
+    )
+
+    options.set_capability(
+        "appiumVersion",
+        "3.8.0"
+    )
+
+    print("\n===== pCloudy iOS Configuration =====")
+    print(f"Device      : {DEVICE_NAME}")
+    print(f"iOS Version : {IOS_VERSION}")
+    print(f"Bundle ID   : {BUNDLE_ID}")
+    print(f"Application : {PCLOUDY_APP_NAME}")
+    print("Performance : Enabled")
+    print("Video       : Enabled")
+    print("Device Logs : Enabled")
+    print("=====================================\n")
 
     driver = webdriver.Remote(
         command_executor=PCLOUDY_APPIUM_URL,
         options=options
     )
 
-    print("Appium session created successfully")
+    print("Appium session created")
     print(f"Session ID: {driver.session_id}")
 
     return driver
+
+
+def report_step(
+    driver,
+    step_name,
+    start_time,
+    end_time,
+    status,
+    reason="",
+    stack_trace=""
+):
+
+    params = {
+        "stepName": step_name,
+        "startTime": start_time,
+        "endTime": end_time,
+        "stepStatus": status,
+        "reason": reason,
+        "stackTrace": stack_trace,
+    }
+
+    print("\n===== pCloudy Step Report =====")
+    print(params)
+
+    driver.execute_script(
+        "mobile:report:step",
+        params
+    )
+
+
+def execute_step(driver, step_name, action):
+
+    start_time = get_time()
+
+    try:
+
+        action()
+
+        end_time = get_time()
+
+        report_step(
+            driver=driver,
+            step_name=step_name,
+            start_time=start_time,
+            end_time=end_time,
+            status="PASS",
+        )
+
+        print(f"STEP PASSED: {step_name}")
+
+    except Exception as exc:
+
+        end_time = get_time()
+
+        report_step(
+            driver=driver,
+            step_name=step_name,
+            start_time=start_time,
+            end_time=end_time,
+            status="FAIL",
+            reason=str(exc),
+            stack_trace=traceback.format_exc(),
+        )
+
+        print(f"STEP FAILED: {step_name}")
+
+        raise
 
 
 @pytest.mark.lifecycle
@@ -79,30 +194,62 @@ def test_app_lifecycle():
     driver = None
 
     try:
+
         driver = create_driver()
 
-        print("Step 1: App launched")
-        time.sleep(10)
+        execute_step(
+            driver,
+            "App Launch and Initial Wait",
+            lambda: time.sleep(10)
+        )
 
-        print("Step 2: Background app")
-        driver.background_app(5)
+        execute_step(
+            driver,
+            "Background Application",
+            lambda: driver.background_app(5)
+        )
 
-        print("Step 3: Activate app")
-        driver.activate_app(BUNDLE_ID)
-        time.sleep(5)
+        execute_step(
+            driver,
+            "Activate Application",
+            lambda: driver.activate_app(BUNDLE_ID)
+        )
 
-        print("Step 4: Terminate app")
-        driver.terminate_app(BUNDLE_ID)
-        time.sleep(3)
+        execute_step(
+            driver,
+            "Wait After Foreground",
+            lambda: time.sleep(5)
+        )
 
-        print("Step 5: Relaunch app")
-        driver.activate_app(BUNDLE_ID)
-        time.sleep(8)
+        execute_step(
+            driver,
+            "Terminate Application",
+            lambda: driver.terminate_app(BUNDLE_ID)
+        )
 
-        print("APP LIFECYCLE TEST PASSED")
+        execute_step(
+            driver,
+            "Relaunch Application",
+            lambda: driver.activate_app(BUNDLE_ID)
+        )
+
+        execute_step(
+            driver,
+            "Wait After Relaunch",
+            lambda: time.sleep(8)
+        )
+
+        print("\nALL APP LIFECYCLE STEPS PASSED")
 
     finally:
-        if driver:
+
+        if driver is not None:
+
             print("Closing Appium session...")
-            driver.quit()
-            print("Appium session closed")
+
+            try:
+                driver.quit()
+                print("Appium session closed")
+
+            except Exception as exc:
+                print(f"Session close warning: {exc}")
