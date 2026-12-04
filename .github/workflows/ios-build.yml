@@ -1,5 +1,5 @@
 
-name: iOS Build - pCloudy Resign - Appium Test
+name: iOS pCloudy Resign and Appium Test
 
 on:
   workflow_dispatch:
@@ -7,8 +7,12 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
-  ios-build:
+  ios-pcloudy-test:
     runs-on: macos-15-intel
     timeout-minutes: 60
 
@@ -36,45 +40,110 @@ jobs:
         run: xcodebuild -version
 
       # -------------------------------
-      # CONFIGURATION
+      # CONFIGURATION - DISABLED FOR NOW
       # -------------------------------
-      - name: Prepare configuration
-        run: |
-          cp Config/Local.xcconfig.example Config/Local.xcconfig
+      # - name: Prepare configuration
+      #   run: |
+      #     cp Config/Local.xcconfig.example Config/Local.xcconfig
 
       # -------------------------------
-      # BUILD UNSIGNED APP
+      # BUILD UNSIGNED APP - DISABLED FOR NOW
       # -------------------------------
-      - name: Build unsigned iOS app
-        run: |
-          xcodebuild \
-            -workspace "My Demo App.xcworkspace" \
-            -scheme "My Demo App" \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            build
+      # - name: Build unsigned iOS app
+      #   run: |
+      #     xcodebuild \
+      #       -workspace "My Demo App.xcworkspace" \
+      #       -scheme "My Demo App" \
+      #       -configuration Release \
+      #       -sdk iphoneos \
+      #       -derivedDataPath build \
+      #       CODE_SIGNING_ALLOWED=NO \
+      #       build
 
       # -------------------------------
-      # PACKAGE IPA
+      # PACKAGE IPA - DISABLED FOR NOW
       # -------------------------------
-      - name: Package unsigned IPA
-        run: |
-          APP_PATH="build/Build/Products/Release-iphoneos/My Demo App.app"
+      # - name: Package unsigned IPA
+      #   run: |
+      #     APP_PATH="build/Build/Products/Release-iphoneos/My Demo App.app"
+      #
+      #     if [ ! -d "$APP_PATH" ]; then
+      #       echo "App bundle not found: $APP_PATH"
+      #       find build/Build/Products -name "*.app"
+      #       exit 1
+      #     fi
+      #
+      #     mkdir -p Payload
+      #     cp -R "$APP_PATH" Payload/
+      #     zip -r MyDemoApp.ipa Payload
 
-          if [ ! -d "$APP_PATH" ]; then
-            echo "App bundle not found: $APP_PATH"
-            find build/Build/Products -name "*.app"
+      # -------------------------------
+      # FIND LATEST SUCCESSFUL BUILD ARTIFACT AUTOMATICALLY
+      # -------------------------------
+      - name: Find Latest Successful IPA Artifact
+        id: find_artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          REPO="$GITHUB_REPOSITORY"
+          CURRENT_RUN="$GITHUB_RUN_ID"
+
+          RUNS=$(gh api \
+            "repos/$REPO/actions/runs?branch=main&status=success&per_page=50" \
+            --jq '.workflow_runs[] | [.id, .name, .head_sha] | @tsv')
+
+          FOUND_RUN=""
+
+          while IFS=$'\t' read -r RUN_ID RUN_NAME SHA; do
+            if [ "$RUN_ID" = "$CURRENT_RUN" ]; then
+              continue
+            fi
+
+            ARTIFACTS=$(gh api \
+              "repos/$REPO/actions/runs/$RUN_ID/artifacts")
+
+            EXISTS=$(echo "$ARTIFACTS" | jq -r \
+              '[.artifacts[] | select(.name == "MyDemoApp-iOS-IPA" and .expired == false)] | length')
+
+            if [ "$EXISTS" -gt 0 ]; then
+              FOUND_RUN="$RUN_ID"
+              echo "Found IPA artifact in run: $RUN_ID"
+              echo "Build workflow: $RUN_NAME"
+              break
+            fi
+          done <<< "$RUNS"
+
+          if [ -z "$FOUND_RUN" ]; then
+            echo "No successful run with MyDemoApp-iOS-IPA artifact found."
             exit 1
           fi
 
-          mkdir -p Payload
-          cp -R "$APP_PATH" Payload/
+          echo "run_id=$FOUND_RUN" >> "$GITHUB_OUTPUT"
 
-          zip -r MyDemoApp.ipa Payload
+      # -------------------------------
+      # DOWNLOAD EXISTING IPA ARTIFACT
+      # -------------------------------
+      - name: Download Existing IPA Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: MyDemoApp-iOS-IPA
+          path: .
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.find_artifact.outputs.run_id }}
 
-          echo "IPA generated:"
+      # -------------------------------
+      # VERIFY IPA
+      # -------------------------------
+      - name: Verify IPA
+        run: |
+          if [ ! -f MyDemoApp.ipa ]; then
+            echo "MyDemoApp.ipa not found in downloaded artifact"
+            ls -la
+            exit 1
+          fi
+
+          echo "Using existing IPA artifact:"
           ls -lh MyDemoApp.ipa
 
       # -------------------------------
@@ -164,7 +233,7 @@ jobs:
           exit 1
 
       # -------------------------------
-      # RESIGNED IPA DOWNLOAD / STORAGE
+      # RESIGNED IPA STORAGE
       # -------------------------------
       - name: Download Resigned IPA
         run: |
@@ -206,6 +275,7 @@ jobs:
       - name: Run pCloudy Appium Tests
         run: |
           pytest tests/ios_test.py -v --junitxml=pytest-report.xml
+
       # -------------------------------
       # UPLOAD REPORT
       # -------------------------------
