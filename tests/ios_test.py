@@ -1,3 +1,4 @@
+
 import os
 import time
 import traceback
@@ -51,10 +52,10 @@ def create_driver():
     options.set_capability("pCloudy_EnableVideo", True)
     options.set_capability("pCloudy_EnableDeviceLogs", True)
 
-    # Better reporting grouping
+    # pCloudy Build Grouping
     options.set_capability("project", "MyDemoApp-iOS")
-    options.set_capability("build", f"GitHub-Run-{os.getenv('GITHUB_RUN_NUMBER', 'local')}")
-    options.set_capability("name", "App Lifecycle Performance Test")
+    options.set_capability("build", "Appium Build")
+    options.set_capability("name", "iOS Performance Observability")
 
     # Appium version
     options.set_capability("appiumVersion", "3.8.0")
