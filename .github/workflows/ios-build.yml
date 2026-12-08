@@ -262,7 +262,7 @@ jobs:
     needs: upload-ipa-to-pcloudy
     # Explicitly run tests after pCloudy succeeds; don't let a skipped build job
     # (because a reusable IPA was found) skip the Appium test job.
-    if: needs.upload-ipa-to-pcloudy.result == 'success'
+    if: ${{ always() && needs.upload-ipa-to-pcloudy.result == 'success' }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
