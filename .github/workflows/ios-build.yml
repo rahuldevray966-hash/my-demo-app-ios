@@ -23,9 +23,10 @@ jobs:
         uses: actions/checkout@v4
 
       # --------------------------------------------------
-      # FIND LATEST SUCCESSFUL IPA ARTIFACT
+      # FIND SUCCESSFUL IPA ARTIFACT FROM LAST 90 DAYS
+      # If none is available, build the IPA in this run.
       # --------------------------------------------------
-      - name: Find Latest Successful IPA Artifact
+      - name: Find Recent Successful IPA Artifact
         id: find_artifact
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -35,15 +36,23 @@ jobs:
 
           REPO="$GITHUB_REPOSITORY"
           CURRENT_RUN="$GITHUB_RUN_ID"
+          CUTOFF=$(date -u -v-90d '+%Y-%m-%dT%H:%M:%SZ')
 
           RUNS=$(gh api \
-            "repos/$REPO/actions/runs?branch=main&status=success&per_page=50" \
-            --jq '.workflow_runs[] | [.id, .name] | @tsv')
+            "repos/$REPO/actions/runs?branch=main&status=success&per_page=100" \
+            --jq '.workflow_runs[] | [.id, .name, .created_at] | @tsv')
 
           FOUND_RUN=""
 
-          while IFS=$'\t' read -r RUN_ID RUN_NAME; do
+          while IFS=$'\\t' read -r RUN_ID RUN_NAME CREATED_AT; do
+            [ -z "$RUN_ID" ] && continue
+
             if [ "$RUN_ID" = "$CURRENT_RUN" ]; then
+              continue
+            fi
+
+            # Stop looking once runs are older than the 90-day cutoff.
+            if [[ "$CREATED_AT" < "$CUTOFF" ]]; then
               continue
             fi
 
@@ -54,20 +63,24 @@ jobs:
 
             if [ "$EXISTS" -gt 0 ]; then
               FOUND_RUN="$RUN_ID"
-              echo "Found IPA artifact in run: $RUN_ID"
+              echo "Found recent IPA artifact in run: $RUN_ID"
               echo "Workflow: $RUN_NAME"
               break
             fi
           done <<< "$RUNS"
 
-          if [ -z "$FOUND_RUN" ]; then
-            echo "No successful run with MyDemoApp-iOS-IPA artifact found."
-            exit 1
+          if [ -n "$FOUND_RUN" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "run_id=$FOUND_RUN" >> "$GITHUB_OUTPUT"
+            echo "Recent artifact found; build will be skipped."
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "run_id=" >> "$GITHUB_OUTPUT"
+            echo "No unexpired successful IPA artifact in the last 90 days. Build will run."
           fi
 
-          echo "run_id=$FOUND_RUN" >> "$GITHUB_OUTPUT"
-
-      - name: Download Latest Successful IPA Artifact
+      - name: Download Recent Successful IPA Artifact
+        if: steps.find_artifact.outputs.found == 'true'
         uses: actions/download-artifact@v4
         with:
           name: MyDemoApp-iOS-IPA
@@ -76,7 +89,8 @@ jobs:
           run-id: ${{ steps.find_artifact.outputs.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify Downloaded IPA
+      - name: Verify Downloaded IPA Artifact
+        if: steps.find_artifact.outputs.found == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -85,8 +99,47 @@ jobs:
             find downloaded-ipa -type f
             exit 1
           fi
-          echo "Build artifact is ready."
+          echo "Reused IPA artifact:"
           ls -lh downloaded-ipa/MyDemoApp.ipa
+
+      # --------------------------------------------------
+      # BUILD AND IPA PACKAGING - RUN ONLY IF NO ARTIFACT
+      # FROM THE LAST 90 DAYS WAS FOUND
+      # --------------------------------------------------
+      - name: Build iOS App
+        if: steps.find_artifact.outputs.found != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \\
+            -workspace "My Demo App.xcworkspace" \\
+            -scheme "My Demo App" \\
+            -configuration Release \\
+            -sdk iphoneos \\
+            -derivedDataPath build \\
+            CODE_SIGNING_ALLOWED=NO \\
+            build
+
+      - name: Package IPA
+        if: steps.find_artifact.outputs.found != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/My Demo App.app"
+          test -d "$APP_PATH"
+          mkdir -p Payload downloaded-ipa
+          cp -R "$APP_PATH" Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload MyDemoApp.ipa
+          cp MyDemoApp.ipa downloaded-ipa/MyDemoApp.ipa
+          ls -lh downloaded-ipa/MyDemoApp.ipa
+
+      - name: Upload Newly Built IPA Artifact
+        if: steps.find_artifact.outputs.found != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyDemoApp-iOS-IPA
+          path: downloaded-ipa/MyDemoApp.ipa
+          retention-days: 90
 
       # --------------------------------------------------
       # PCLOUDY AUTHENTICATION
