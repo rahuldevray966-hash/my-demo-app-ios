@@ -287,10 +287,34 @@ jobs:
           echo "iOS test file found."
           python -m py_compile tests/ios_test.py
 
-      - name: Run iOS Appium Tests
+      - name: Get Observability API Access Token
+        id: observability_auth
         env:
           PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
           PCLOUDY_API_KEY: ${{ secrets.PCLOUDY_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          RESPONSE=$(curl -fsS -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" https://device.pcloudy.com/api/access)
+          TOKEN=$(echo "$RESPONSE" | jq -r '.result.token')
+          CODE=$(echo "$RESPONSE" | jq -r '.result.code')
+          if [ "$CODE" != "200" ] || [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
+            echo "Observability token authentication failed"
+            echo "$RESPONSE" | jq '{result: {code: .result.code}}'
+            exit 1
+          fi
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+
+      # ios_test.py closes the Appium session, waits 60 seconds, then calls all 7 observability APIs.
+      - name: Run iOS Appium Tests and Collect Observability
+        env:
+          PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
+          PCLOUDY_API_KEY: ${{ secrets.PCLOUDY_API_KEY }}
+          PCLOUDY_TOKEN: ${{ steps.observability_auth.outputs.token }}
+          PCLOUDY_OBS_URL: https://observability-backend.pcloudy.com
+          PCLOUDY_ORIGIN: https://observability-device.pcloudy.com
+          PCLOUDY_RESULTS_DIR: performance-results/observability
           PCLOUDY_APP_NAME: ${{ needs.upload-ipa-to-pcloudy.outputs.app_name }}
           PCLOUDY_DEVICE_NAME: APPLE_iPhone15_iOS_26.5.0_f5299
           PCLOUDY_IOS_VERSION: "26.5.0"
@@ -300,7 +324,7 @@ jobs:
         shell: bash
         run: pytest tests/ios_test.py -v --junitxml=pytest-report.xml
 
-      - name: Stage Test Reports for Report Job
+      - name: Stage Test Reports and Performance Observability for Report Job
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -308,6 +332,7 @@ jobs:
           path: |
             pytest-report.xml
             app-screenshot.png
+            performance-results/observability/**
           if-no-files-found: ignore
           retention-days: 1
 
