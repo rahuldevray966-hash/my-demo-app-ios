@@ -71,8 +71,8 @@ def create_driver():
     options.set_capability("appium:wdaLaunchTimeout", 120000)
     options.set_capability("appium:wdaConnectionTimeout", 120000)
 
-    # ---------- Important: Do NOT force bundleId when using ApplicationName ----------
-    # options.set_capability("appium:bundleId", BUNDLE_ID)   # ← intentionally removed
+    # ---------- Required by pCloudy when using ApplicationName ----------
+    options.set_capability("appium:bundleId", BUNDLE_ID)
 
     options.set_capability("appium:noReset", False)
     options.set_capability("appium:fullReset", False)
@@ -97,7 +97,7 @@ def create_driver():
 
     # ---------- Build Grouping (Observability isi build ke under dikhe) ----------
     options.set_capability("project", "MyDemoApp-iOS")
-    options.set_capability("build", "Appium Build")          # Fixed name
+    options.set_capability("build", "Appium Build")
     options.set_capability("name", "iOS Performance Observability")
 
     # ---------- Appium Version ----------
@@ -106,6 +106,7 @@ def create_driver():
     print("\n===== pCloudy iOS Configuration =====")
     print(f"Device      : {DEVICE_NAME}")
     print(f"iOS Version : {IOS_VERSION}")
+    print(f"Bundle ID   : {BUNDLE_ID}")
     print(f"Application : {PCLOUDY_APP_NAME}")
     print(f"Build Name  : Appium Build")
     print("Performance : Enabled")
@@ -129,9 +130,6 @@ def create_driver():
 # ============================================================
 
 def get_actual_bundle_id(driver):
-    """
-    Session start hone ke baad actual installed bundle id nikalta hai.
-    """
     try:
         caps = driver.capabilities or {}
         actual = (
@@ -268,10 +266,10 @@ def test_app_lifecycle():
         # ====================================================
         driver = create_driver()
 
-        # Actual installed bundle id nikal lo
+        # Actual installed bundle id
         actual_bundle_id = get_actual_bundle_id(driver)
 
-        # Capture session ID while driver is still alive
+        # Capture session ID while driver is alive
         observability_session_id = get_observability_session_id(driver)
 
         # ====================================================
@@ -352,7 +350,7 @@ def test_app_lifecycle():
                 print(f"Session close warning: {exc}")
 
         # ====================================================
-        # WAIT FOR PCLOUDY PERFORMANCE DATA
+        # WAIT FOR PCLOUDY PERFORMANCE DATA + COLLECT
         # ====================================================
         if observability_session_id:
             print("\n==========================================")
