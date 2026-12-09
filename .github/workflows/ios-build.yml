@@ -3,156 +3,88 @@ name: iOS Appium Tests on pCloudy
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
 
 permissions:
   contents: read
   actions: read
 
 jobs:
-  # JOB 1: Find a recent successful IPA, download it, verify it,
-  # then upload it as a current-run artifact for downstream jobs.
-  find-download-verify-ipa:
-    name: Find, Download and Verify IPA
-    runs-on: macos-15-intel
-    timeout-minutes: 15
-    outputs:
-      found: ${{ steps.find_artifact.outputs.found }}
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Find Recent Successful IPA Artifact
-        id: find_artifact
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          REPO="$GITHUB_REPOSITORY"
-          CURRENT_RUN="$GITHUB_RUN_ID"
-          CUTOFF=$(date -u -v-90d '+%Y-%m-%dT%H:%M:%SZ')
-          RUNS=$(gh api "repos/$REPO/actions/runs?branch=main&status=success&per_page=100" --jq '.workflow_runs[] | [.id, .name, .created_at] | @tsv')
-          FOUND_RUN=""
-          while IFS=$'\t' read -r RUN_ID RUN_NAME CREATED_AT; do
-            [ -z "$RUN_ID" ] && continue
-            [ "$RUN_ID" = "$CURRENT_RUN" ] && continue
-            [[ "$CREATED_AT" < "$CUTOFF" ]] && continue
-            ARTIFACTS=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts")
-            EXISTS=$(echo "$ARTIFACTS" | jq -r '[.artifacts[] | select(.name == "MyDemoApp-iOS-IPA" and .expired == false)] | length')
-            if [ "$EXISTS" -gt 0 ]; then
-              FOUND_RUN="$RUN_ID"
-              echo "Found artifact in run $RUN_ID ($RUN_NAME)"
-              break
-            fi
-          done <<< "$RUNS"
-          if [ -n "$FOUND_RUN" ]; then
-            echo "found=true" >> "$GITHUB_OUTPUT"
-            echo "run_id=$FOUND_RUN" >> "$GITHUB_OUTPUT"
-          else
-            echo "found=false" >> "$GITHUB_OUTPUT"
-            echo "run_id=" >> "$GITHUB_OUTPUT"
-            echo "No unexpired IPA artifact found in last 90 days."
-          fi
-
-      - name: Download Recent Successful IPA Artifact
-        if: steps.find_artifact.outputs.found == 'true'
-        uses: actions/download-artifact@v4
-        with:
-          name: MyDemoApp-iOS-IPA
-          path: ipa-work
-          repository: ${{ github.repository }}
-          run-id: ${{ steps.find_artifact.outputs.run_id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Verify Downloaded IPA Artifact
-        if: steps.find_artifact.outputs.found == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -f ipa-work/MyDemoApp.ipa || { find ipa-work -type f; exit 1; }
-          ls -lh ipa-work/MyDemoApp.ipa
-
-      - name: Upload Reused IPA for Downstream Jobs
-        if: steps.find_artifact.outputs.found == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: IPA-For-pCloudy
-          path: ipa-work/MyDemoApp.ipa
-          retention-days: 1
-
-  # JOB 2: Only build/package/upload a new GitHub artifact if no reusable IPA was found.
-  build-package-upload-ipa:
-    name: Build, Package and Upload IPA
+  build-package-ipa:
+    name: Build, Package and Verify Fresh IPA
     runs-on: macos-15-intel
     timeout-minutes: 60
-    needs: find-download-verify-ipa
-    if: needs.find-download-verify-ipa.outputs.found != 'true'
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        name: Checkout Repository
 
       - name: Build iOS App
         shell: bash
         run: |
           set -euo pipefail
-          xcodebuild \
-            -workspace "My Demo App.xcworkspace" \
-            -scheme "My Demo App" \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            build
+          xcodebuild -workspace "My Demo App.xcworkspace" \
+            -scheme "My Demo App" -configuration Release -sdk iphoneos \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+
+      - name: Verify Bundle ID
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/My Demo App.app"
+          test -d "$APP_PATH"
+          ACTUAL=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist")
+          EXPECTED="com.saucelabs.mydemo.app.ios"
+          echo "Built Bundle ID: $ACTUAL"
+          test "$ACTUAL" = "$EXPECTED" || { echo "Bundle ID mismatch"; exit 1; }
 
       - name: Package IPA
         shell: bash
         run: |
           set -euo pipefail
           APP_PATH="build/Build/Products/Release-iphoneos/My Demo App.app"
-          test -d "$APP_PATH"
+          rm -rf Payload ipa-work MyDemoApp.ipa
           mkdir -p Payload ipa-work
           cp -R "$APP_PATH" Payload/
           ditto -c -k --sequesterRsrc --keepParent Payload MyDemoApp.ipa
           cp MyDemoApp.ipa ipa-work/MyDemoApp.ipa
-          ls -lh ipa-work/MyDemoApp.ipa
+          test -s ipa-work/MyDemoApp.ipa
+          unzip -t ipa-work/MyDemoApp.ipa
 
-      - name: Upload Newly Built IPA Artifact (90 Days)
+      - name: Upload Fresh IPA Artifact (90 Days)
         uses: actions/upload-artifact@v4
         with:
           name: MyDemoApp-iOS-IPA
           path: ipa-work/MyDemoApp.ipa
           retention-days: 90
 
-      - name: Upload IPA for Downstream Jobs
+      - name: Upload IPA for pCloudy
         uses: actions/upload-artifact@v4
         with:
           name: IPA-For-pCloudy
           path: ipa-work/MyDemoApp.ipa
           retention-days: 1
 
-  # JOB 3: pCloudy upload/check, resign, wait, fetch filename and instrumentation.
   upload-ipa-to-pcloudy:
-    name: Upload IPA to pCloudy
+    name: Upload Fresh IPA, Resign and Instrument
     runs-on: macos-15-intel
-    timeout-minutes: 20
-    needs: [find-download-verify-ipa, build-package-upload-ipa]
-    if: always() && (needs.find-download-verify-ipa.result == 'success') && (needs.build-package-upload-ipa.result == 'success' || needs.build-package-upload-ipa.result == 'skipped')
+    timeout-minutes: 25
+    needs: build-package-ipa
     outputs:
       app_name: ${{ steps.resigned_app.outputs.app_name }}
     steps:
-      - name: Download IPA from Previous Job
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
+        name: Download Fresh IPA
         with:
           name: IPA-For-pCloudy
           path: downloaded-ipa
 
-      - name: Verify IPA for pCloudy
-        shell: bash
-        run: test -f downloaded-ipa/MyDemoApp.ipa
+      - name: Verify IPA
+        run: |
+          set -euo pipefail
+          test -s downloaded-ipa/MyDemoApp.ipa
+          unzip -t downloaded-ipa/MyDemoApp.ipa
 
-      - name: Get pCloudy Access Token
+      - name: pCloudy Authentication
         id: auth
         env:
           PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
@@ -160,52 +92,48 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          RESPONSE=$(curl -fsS -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" https://device.pcloudy.com/api/access)
-          echo "$RESPONSE" | jq '{code: .result.code}'
-          TOKEN=$(echo "$RESPONSE" | jq -r '.result.token')
-          CODE=$(echo "$RESPONSE" | jq -r '.result.code')
-          if [ "$CODE" != "200" ] || [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then echo "pCloudy authentication failed"; exit 1; fi
-          echo "::add-mask::$TOKEN"
-          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+          R=$(curl -fsS -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" https://device.pcloudy.com/api/access)
+          C=$(echo "$R" | jq -r '.result.code')
+          T=$(echo "$R" | jq -r '.result.token')
+          if [ "$C" != "200" ] || [ -z "$T" ] || [ "$T" = "null" ]; then
+            echo "pCloudy authentication failed"; echo "$R" | jq '{result: {code: .result.code}}'; exit 1
+          fi
+          echo "::add-mask::$T"
+          echo "token=$T" >> "$GITHUB_OUTPUT"
 
-      - name: Check Existing IPA and Upload If Missing
-        id: upload
+      # Always send this run's newly built IPA; do not silently reuse old drive content.
+      - name: Upload Fresh IPA to pCloudy
         env:
           PCLOUDY_TOKEN: ${{ steps.auth.outputs.token }}
         shell: bash
         run: |
           set -euo pipefail
-          RESPONSE=$(curl -fsS -H "Content-Type: application/json" -d "{\"token\":\"$PCLOUDY_TOKEN\",\"limit\":100,\"filter\":\"ipa\"}" https://device.pcloudy.com/api/drive)
-          CODE=$(echo "$RESPONSE" | jq -r '.result.code')
-          [ "$CODE" = "200" ] || { echo "Failed to get pCloudy app list"; exit 1; }
-          APP_EXISTS=$(echo "$RESPONSE" | jq -r '[.result.files[]? | select(.file == "MyDemoApp.ipa")] | length')
-          if [ "$APP_EXISTS" -gt 0 ]; then
-            echo "MyDemoApp.ipa already exists on pCloudy. Skipping upload."
-            echo "uploaded=false" >> "$GITHUB_OUTPUT"
-          else
-            UPLOAD_RESPONSE=$(curl -fsS -X POST -F "file=@downloaded-ipa/MyDemoApp.ipa" -F "source_type=raw" -F "token=$PCLOUDY_TOKEN" -F "filter=all" https://device.pcloudy.com/api/upload_file)
-            echo "$UPLOAD_RESPONSE" | jq .
-            UPLOAD_CODE=$(echo "$UPLOAD_RESPONSE" | jq -r '.result.code')
-            [ "$UPLOAD_CODE" = "200" ] || { echo "pCloudy upload failed"; exit 1; }
-            echo "uploaded=true" >> "$GITHUB_OUTPUT"
-          fi
+          R=$(curl -fsS -X POST \
+            -F "file=@downloaded-ipa/MyDemoApp.ipa" \
+            -F "source_type=raw" -F "token=$PCLOUDY_TOKEN" -F "filter=all" \
+            https://device.pcloudy.com/api/upload_file)
+          echo "$R" | jq .
+          C=$(echo "$R" | jq -r '.result.code')
+          test "$C" = "200" || { echo "pCloudy upload failed"; exit 1; }
 
-      - name: Resign Existing IPA on pCloudy
+      - name: Initiate Resign
         id: resign
         env:
           PCLOUDY_TOKEN: ${{ steps.auth.outputs.token }}
         shell: bash
         run: |
           set -euo pipefail
-          RESPONSE=$(curl -fsS -X POST https://device.pcloudy.com/api/resign/initiate -H "Content-Type: application/json" -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\"}")
-          echo "$RESPONSE" | jq .
-          CODE=$(echo "$RESPONSE" | jq -r '.result.code')
-          RESIGN_TOKEN=$(echo "$RESPONSE" | jq -r '.result.resign_token')
-          if [ "$CODE" != "200" ] || [ -z "$RESIGN_TOKEN" ] || [ "$RESIGN_TOKEN" = "null" ]; then echo "Resign initiation failed"; exit 1; fi
-          echo "::add-mask::$RESIGN_TOKEN"
-          echo "resign_token=$RESIGN_TOKEN" >> "$GITHUB_OUTPUT"
+          R=$(curl -fsS -X POST https://device.pcloudy.com/api/resign/initiate \
+            -H "Content-Type: application/json" \
+            -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\"}")
+          echo "$R" | jq .
+          C=$(echo "$R" | jq -r '.result.code')
+          RT=$(echo "$R" | jq -r '.result.resign_token')
+          if [ "$C" != "200" ] || [ -z "$RT" ] || [ "$RT" = "null" ]; then echo "Resign failed"; exit 1; fi
+          echo "::add-mask::$RT"
+          echo "resign_token=$RT" >> "$GITHUB_OUTPUT"
 
-      - name: Wait for Resign Completion
+      - name: Wait for Resign
         env:
           PCLOUDY_TOKEN: ${{ steps.auth.outputs.token }}
           RESIGN_TOKEN: ${{ steps.resign.outputs.resign_token }}
@@ -213,17 +141,18 @@ jobs:
         run: |
           set -euo pipefail
           for i in {1..40}; do
-            RESPONSE=$(curl -fsS -X POST https://device.pcloudy.com/api/resign/progress -H "Content-Type: application/json" -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\",\"resign_token\":\"$RESIGN_TOKEN\"}")
-            echo "$RESPONSE" | jq .
-            STATUS=$(echo "$RESPONSE" | jq -r '.result.resign_status')
-            CODE=$(echo "$RESPONSE" | jq -r '.result.code')
-            if [ "$STATUS" = "100" ] && [ "$CODE" = "200" ]; then echo "Resign completed successfully"; exit 0; fi
+            R=$(curl -fsS -X POST https://device.pcloudy.com/api/resign/progress \
+              -H "Content-Type: application/json" \
+              -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\",\"resign_token\":\"$RESIGN_TOKEN\"}")
+            echo "$R" | jq .
+            S=$(echo "$R" | jq -r '.result.resign_status')
+            C=$(echo "$R" | jq -r '.result.code')
+            if [ "$S" = "100" ] && [ "$C" = "200" ]; then exit 0; fi
             sleep 10
           done
-          echo "Resign timed out"
-          exit 1
+          echo "Resign timed out"; exit 1
 
-      - name: Get Newly Resigned IPA Filename
+      - name: Get Resigned IPA Filename
         id: resigned_app
         env:
           PCLOUDY_TOKEN: ${{ steps.auth.outputs.token }}
@@ -231,63 +160,65 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          RESPONSE=$(curl -fsS -X POST https://device.pcloudy.com/api/resign/download -H "Content-Type: application/json" -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\",\"resign_token\":\"$RESIGN_TOKEN\"}")
-          echo "$RESPONSE" | jq .
-          CODE=$(echo "$RESPONSE" | jq -r '.result.code')
-          APP_NAME=$(echo "$RESPONSE" | jq -r '.result.resign_file')
-          if [ "$CODE" != "200" ] || [ -z "$APP_NAME" ] || [ "$APP_NAME" = "null" ]; then echo "Failed to get resigned IPA filename"; exit 1; fi
-          echo "app_name=$APP_NAME" >> "$GITHUB_OUTPUT"
-          echo "Fresh resigned app: $APP_NAME"
+          R=$(curl -fsS -X POST https://device.pcloudy.com/api/resign/download \
+            -H "Content-Type: application/json" \
+            -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\",\"resign_token\":\"$RESIGN_TOKEN\"}")
+          echo "$R" | jq .
+          C=$(echo "$R" | jq -r '.result.code')
+          A=$(echo "$R" | jq -r '.result.resign_file')
+          if [ "$C" != "200" ] || [ -z "$A" ] || [ "$A" = "null" ]; then echo "Resigned filename retrieval failed"; exit 1; fi
+          echo "app_name=$A" >> "$GITHUB_OUTPUT"
 
-      - name: Instrument IPA for App Performance
-        id: instrument
+      - name: Instrument App for Performance
         env:
           PCLOUDY_TOKEN: ${{ steps.auth.outputs.token }}
           APP_NAME: ${{ steps.resigned_app.outputs.app_name }}
         shell: bash
         run: |
           set -euo pipefail
-          echo "Starting App Performance Instrumentation for: $APP_NAME"
-          RESPONSE=$(curl -fsS -X POST https://device.pcloudy.com/api/app_instrumentation/initiate -H "Content-Type: application/json" -d "{\"token\":\"$PCLOUDY_TOKEN\",\"fileName\":\"$APP_NAME\",\"isImageInjection\":false,\"isBiometricAuth\":false}" || true)
-          echo "Instrumentation response:"
-          echo "$RESPONSE" | jq . || echo "$RESPONSE"
-          echo "instrumented_app=$APP_NAME" >> "$GITHUB_OUTPUT"
-          echo "Using app for testing: $APP_NAME"
+          R=$(curl -fsS -X POST https://device.pcloudy.com/api/app_instrumentation/initiate \
+            -H "Content-Type: application/json" \
+            -d "{\"token\":\"$PCLOUDY_TOKEN\",\"fileName\":\"$APP_NAME\",\"isImageInjection\":false,\"isBiometricAuth\":false}")
+          echo "$R" | jq .
+          C=$(echo "$R" | jq -r '.result.code')
+          test "$C" = "200" || { echo "Instrumentation failed"; exit 1; }
 
-  # JOB 4: Python setup and Appium tests.
   run-ios-appium-tests:
-    name: Run iOS Appium Tests
+    name: Run iOS Appium Tests and Observability
     runs-on: macos-15-intel
     timeout-minutes: 45
     needs: upload-ipa-to-pcloudy
-    # Explicitly run tests after pCloudy succeeds; don't let a skipped build job
-    # (because a reusable IPA was found) skip the Appium test job.
     if: ${{ always() && needs.upload-ipa-to-pcloudy.result == 'success' }}
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        name: Checkout Repository
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
+        name: Setup Python
         with:
           python-version: "3.11"
 
       - name: Install Dependencies
-        shell: bash
         run: |
-          set -euo pipefail
           python -m pip install --upgrade pip
-          python -m pip install Appium-Python-Client pytest
+          python -m pip install Appium-Python-Client pytest requests
 
-      - name: Verify iOS Test File
-        shell: bash
+      - name: Verify Test Files
         run: |
           set -euo pipefail
           test -f tests/ios_test.py
-          echo "iOS test file found."
-          python -m py_compile tests/ios_test.py
+          test -f pcloudy_observability.py
+          python -m py_compile tests/ios_test.py pcloudy_observability.py
 
-      - name: Get Observability API Access Token
+      - name: Register Pytest Marker
+        run: |
+          cat > pytest.ini <<'EOF'
+          [pytest]
+          markers =
+              lifecycle: iOS app lifecycle test
+          EOF
+
+      - name: Get Observability Token
         id: observability_auth
         env:
           PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
@@ -295,19 +226,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          RESPONSE=$(curl -fsS -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" https://device.pcloudy.com/api/access)
-          TOKEN=$(echo "$RESPONSE" | jq -r '.result.token')
-          CODE=$(echo "$RESPONSE" | jq -r '.result.code')
-          if [ "$CODE" != "200" ] || [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
-            echo "Observability token authentication failed"
-            echo "$RESPONSE" | jq '{result: {code: .result.code}}'
-            exit 1
+          R=$(curl -fsS -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" https://device.pcloudy.com/api/access)
+          T=$(echo "$R" | jq -r '.result.token')
+          C=$(echo "$R" | jq -r '.result.code')
+          if [ "$C" != "200" ] || [ -z "$T" ] || [ "$T" = "null" ]; then
+            echo "Observability auth failed"; echo "$R" | jq '{result: {code: .result.code}}'; exit 1
           fi
-          echo "::add-mask::$TOKEN"
-          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+          echo "::add-mask::$T"
+          echo "token=$T" >> "$GITHUB_OUTPUT"
 
-      # ios_test.py closes the Appium session, waits 60 seconds, then calls all 7 observability APIs.
-      - name: Run iOS Appium Tests and Collect Observability
+      - name: Run Appium Test and Collect Observability
         env:
           PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
           PCLOUDY_API_KEY: ${{ secrets.PCLOUDY_API_KEY }}
@@ -324,7 +252,7 @@ jobs:
         shell: bash
         run: pytest tests/ios_test.py -v --junitxml=pytest-report.xml
 
-      - name: Stage Test Reports and Performance Observability for Report Job
+      - name: Upload Test Reports and Observability
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -336,21 +264,21 @@ jobs:
           if-no-files-found: ignore
           retention-days: 1
 
-  # JOB 5: Always upload test reports, even if tests fail.
   upload-test-reports:
     name: Upload Test Reports
     runs-on: macos-15-intel
     needs: run-ios-appium-tests
     if: always()
     steps:
-      - name: Download Test Report Artifact
+      - name: Download Test Reports
         if: needs.run-ios-appium-tests.result == 'success' || needs.run-ios-appium-tests.result == 'failure'
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
           name: Test-Reports-For-Upload
           path: reports
-      - name: Upload Test Reports
+
+      - name: Upload Final Test Report Artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
