@@ -207,8 +207,8 @@ jobs:
         run: |
           set -euo pipefail
           test -f tests/ios_test.py
-          test -f pcloudy_observability.py
-          python -m py_compile tests/ios_test.py pcloudy_observability.py
+          test -f tests/pcloudy_observability.py
+          python -m py_compile tests/ios_test.py tests/pcloudy_observability.py
 
       - name: Register Pytest Marker
         run: |
