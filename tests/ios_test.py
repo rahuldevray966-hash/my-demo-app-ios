@@ -70,7 +70,8 @@ def create_driver():
     options.set_capability("appium:deviceName", DEVICE_NAME)
     options.set_capability("appium:platformVersion", IOS_VERSION)
     options.set_capability("appium:bundleId", BUNDLE_ID)
-    options.set_capability("appium:noReset", False)
+    options.set_capability("appium:noReset", True)
+    options.set_capability("appium:fullReset", False)
     options.set_capability("appium:newCommandTimeout", 600)
 
     # pCloudy Authentication
@@ -84,11 +85,16 @@ def create_driver():
         PCLOUDY_API_KEY
     )
 
-    # App and Device
-    options.set_capability(
-        "pCloudy_ApplicationName",
-        PCLOUDY_APP_NAME
-    )
+    # App and Device.
+    # For the existing-installed-app workflow, leave PCLOUDY_APP_NAME empty
+    # and use appium:bundleId to launch the app already present on the device.
+    # If pCloudy requires a cloud app filename for your device/session type,
+    # set PCLOUDY_APP_NAME to that exact stored filename.
+    if PCLOUDY_APP_NAME:
+        options.set_capability(
+            "pCloudy_ApplicationName",
+            PCLOUDY_APP_NAME
+        )
 
     options.set_capability(
         "pCloudy_DeviceName",
