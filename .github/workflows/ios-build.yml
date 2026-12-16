@@ -13,9 +13,10 @@ permissions:
 jobs:
   # JOB 1: Find a recent successful IPA, download it, verify it,
   # then upload it as a current-run artifact for downstream jobs.
+  # Ubuntu is sufficient; no Xcode or macOS tools are needed here.
   find-download-verify-ipa:
     name: Find, Download and Verify IPA
-    runs-on: macos-15-intel
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       found: ${{ steps.find_artifact.outputs.found }}
@@ -32,21 +33,26 @@ jobs:
           set -euo pipefail
           REPO="$GITHUB_REPOSITORY"
           CURRENT_RUN="$GITHUB_RUN_ID"
-          CUTOFF=$(date -u -v-90d '+%Y-%m-%dT%H:%M:%SZ')
+          CUTOFF=$(date -u -d '90 days ago' '+%Y-%m-%dT%H:%M:%SZ')
+
           RUNS=$(gh api "repos/$REPO/actions/runs?branch=main&status=success&per_page=100" --jq '.workflow_runs[] | [.id, .name, .created_at] | @tsv')
+
           FOUND_RUN=""
           while IFS=$'\t' read -r RUN_ID RUN_NAME CREATED_AT; do
             [ -z "$RUN_ID" ] && continue
             [ "$RUN_ID" = "$CURRENT_RUN" ] && continue
             [[ "$CREATED_AT" < "$CUTOFF" ]] && continue
+
             ARTIFACTS=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts")
             EXISTS=$(echo "$ARTIFACTS" | jq -r '[.artifacts[] | select(.name == "MyDemoApp-iOS-IPA" and .expired == false)] | length')
+
             if [ "$EXISTS" -gt 0 ]; then
               FOUND_RUN="$RUN_ID"
               echo "Found artifact in run $RUN_ID ($RUN_NAME)"
               break
             fi
           done <<< "$RUNS"
+
           if [ -n "$FOUND_RUN" ]; then
             echo "found=true" >> "$GITHUB_OUTPUT"
             echo "run_id=$FOUND_RUN" >> "$GITHUB_OUTPUT"
@@ -82,10 +88,11 @@ jobs:
           path: ipa-work/MyDemoApp.ipa
           retention-days: 1
 
-  # JOB 2: Only build/package/upload a new GitHub artifact if no reusable IPA was found.
+  # JOB 2: Build/package/upload a new IPA only when no reusable IPA was found.
+  # This is the only job that requires macOS and Xcode.
   build-package-upload-ipa:
     name: Build, Package and Upload IPA
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 60
     needs: find-download-verify-ipa
     if: needs.find-download-verify-ipa.outputs.found != 'true'
@@ -133,9 +140,10 @@ jobs:
           retention-days: 1
 
   # JOB 3: pCloudy upload/check, resign, wait, fetch filename and instrumentation.
+  # Ubuntu is sufficient because this job uses HTTP APIs, curl and jq only.
   upload-ipa-to-pcloudy:
     name: Upload IPA to pCloudy
-    runs-on: macos-15-intel
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: [find-download-verify-ipa, build-package-upload-ipa]
     if: always() && (needs.find-download-verify-ipa.result == 'success') && (needs.build-package-upload-ipa.result == 'success' || needs.build-package-upload-ipa.result == 'skipped')
@@ -164,7 +172,10 @@ jobs:
           echo "$RESPONSE" | jq '{code: .result.code}'
           TOKEN=$(echo "$RESPONSE" | jq -r '.result.token')
           CODE=$(echo "$RESPONSE" | jq -r '.result.code')
-          if [ "$CODE" != "200" ] || [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then echo "pCloudy authentication failed"; exit 1; fi
+          if [ "$CODE" != "200" ] || [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
+            echo "pCloudy authentication failed"
+            exit 1
+          fi
           echo "::add-mask::$TOKEN"
           echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
 
@@ -178,6 +189,7 @@ jobs:
           RESPONSE=$(curl -fsS -H "Content-Type: application/json" -d "{\"token\":\"$PCLOUDY_TOKEN\",\"limit\":100,\"filter\":\"ipa\"}" https://device.pcloudy.com/api/drive)
           CODE=$(echo "$RESPONSE" | jq -r '.result.code')
           [ "$CODE" = "200" ] || { echo "Failed to get pCloudy app list"; exit 1; }
+
           APP_EXISTS=$(echo "$RESPONSE" | jq -r '[.result.files[]? | select(.file == "MyDemoApp.ipa")] | length')
           if [ "$APP_EXISTS" -gt 0 ]; then
             echo "MyDemoApp.ipa already exists on pCloudy. Skipping upload."
@@ -201,7 +213,10 @@ jobs:
           echo "$RESPONSE" | jq .
           CODE=$(echo "$RESPONSE" | jq -r '.result.code')
           RESIGN_TOKEN=$(echo "$RESPONSE" | jq -r '.result.resign_token')
-          if [ "$CODE" != "200" ] || [ -z "$RESIGN_TOKEN" ] || [ "$RESIGN_TOKEN" = "null" ]; then echo "Resign initiation failed"; exit 1; fi
+          if [ "$CODE" != "200" ] || [ -z "$RESIGN_TOKEN" ] || [ "$RESIGN_TOKEN" = "null" ]; then
+            echo "Resign initiation failed"
+            exit 1
+          fi
           echo "::add-mask::$RESIGN_TOKEN"
           echo "resign_token=$RESIGN_TOKEN" >> "$GITHUB_OUTPUT"
 
@@ -217,7 +232,10 @@ jobs:
             echo "$RESPONSE" | jq .
             STATUS=$(echo "$RESPONSE" | jq -r '.result.resign_status')
             CODE=$(echo "$RESPONSE" | jq -r '.result.code')
-            if [ "$STATUS" = "100" ] && [ "$CODE" = "200" ]; then echo "Resign completed successfully"; exit 0; fi
+            if [ "$STATUS" = "100" ] && [ "$CODE" = "200" ]; then
+              echo "Resign completed successfully"
+              exit 0
+            fi
             sleep 10
           done
           echo "Resign timed out"
@@ -235,7 +253,10 @@ jobs:
           echo "$RESPONSE" | jq .
           CODE=$(echo "$RESPONSE" | jq -r '.result.code')
           APP_NAME=$(echo "$RESPONSE" | jq -r '.result.resign_file')
-          if [ "$CODE" != "200" ] || [ -z "$APP_NAME" ] || [ "$APP_NAME" = "null" ]; then echo "Failed to get resigned IPA filename"; exit 1; fi
+          if [ "$CODE" != "200" ] || [ -z "$APP_NAME" ] || [ "$APP_NAME" = "null" ]; then
+            echo "Failed to get resigned IPA filename"
+            exit 1
+          fi
           echo "app_name=$APP_NAME" >> "$GITHUB_OUTPUT"
           echo "Fresh resigned app: $APP_NAME"
 
@@ -255,13 +276,13 @@ jobs:
           echo "Using app for testing: $APP_NAME"
 
   # JOB 4: Python setup and Appium tests.
+  # The tests run remotely on pCloudy, so this job does not need a Mac
+  # as long as ios_test.py does not invoke local macOS-only tools.
   run-ios-appium-tests:
     name: Run iOS Appium Tests
-    runs-on: macos-15-intel
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     needs: upload-ipa-to-pcloudy
-    # Explicitly run tests after pCloudy succeeds; don't let a skipped build job
-    # (because a reusable IPA was found) skip the Appium test job.
     if: ${{ always() && needs.upload-ipa-to-pcloudy.result == 'success' }}
     steps:
       - name: Checkout Repository
@@ -339,7 +360,7 @@ jobs:
   # JOB 5: Always upload test reports, even if tests fail.
   upload-test-reports:
     name: Upload Test Reports
-    runs-on: macos-15-intel
+    runs-on: ubuntu-latest
     needs: run-ios-appium-tests
     if: always()
     steps:
@@ -350,6 +371,7 @@ jobs:
         with:
           name: Test-Reports-For-Upload
           path: reports
+
       - name: Upload Test Reports
         if: always()
         uses: actions/upload-artifact@v4
