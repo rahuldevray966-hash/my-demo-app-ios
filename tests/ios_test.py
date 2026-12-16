@@ -1,4 +1,3 @@
-
 import os
 import time
 import traceback
@@ -126,6 +125,12 @@ def create_driver():
         True
     )
 
+    # Optional network logs (if supported on iOS)
+    options.set_capability(
+        "pCloudy_EnableNetworkLogs",
+        True
+    )
+
     # pCloudy Build Grouping
     options.set_capability(
         "project",
@@ -156,6 +161,7 @@ def create_driver():
     print("Performance : Enabled")
     print("Video       : Enabled")
     print("Device Logs : Enabled")
+    print("Network Logs: Enabled")
     print("=====================================\n")
 
     driver = webdriver.Remote(
@@ -171,73 +177,104 @@ def create_driver():
 
 # ============================================================
 # CAPTURE OBSERVABILITY SESSION ID
+# Priority:
+#   1) mobile:prsession:id  (APM / Observability ID)
+#   2) mobile:session:id
+#   3) driver.session_id
 # ============================================================
 
 def get_observability_session_id(driver):
 
-    print("\nCapturing pCloudy Observability Session ID...")
+    print("\n========== SESSION ID DEBUG ==========")
+    appium_driver_session_id = getattr(driver, "session_id", None)
+    print(f"Appium driver.session_id: {appium_driver_session_id}")
 
+    observability_session_id = None
+
+    # 1) Try mobile:prsession:id (performance / APM session)
     try:
-
-        result = driver.execute_script(
-            "mobile:session:id",
+        pr_result = driver.execute_script(
+            "mobile:prsession:id",
             {}
         )
+        print(f"mobile:prsession:id raw result: {pr_result!r}")
 
-        print(f"mobile:session:id result: {result!r}")
-
-        if isinstance(result, dict):
-
-            session_id = (
-                result.get("sessionId")
-                or result.get("session_id")
-                or result.get("id")
+        if isinstance(pr_result, dict):
+            observability_session_id = (
+                pr_result.get("sessionId")
+                or pr_result.get("session_id")
+                or pr_result.get("id")
+                or pr_result.get("prSessionId")
+                or pr_result.get("prsessionId")
             )
+        elif pr_result is not None:
+            observability_session_id = str(pr_result).strip()
 
-        elif result is not None:
-
-            session_id = str(result).strip()
-
-        else:
-
-            session_id = None
-
-        if session_id:
-
+        if observability_session_id:
             print(
-                "Observability Session ID captured successfully"
+                f"Using mobile:prsession:id value: "
+                f"{observability_session_id}"
+            )
+    except Exception as exc:
+        print(
+            f"WARNING: mobile:prsession:id failed "
+            f"(may not be supported): {exc}"
+        )
+
+    # 2) Fallback: mobile:session:id
+    if not observability_session_id:
+        try:
+            session_id_result = driver.execute_script(
+                "mobile:session:id",
+                {}
+            )
+            print(
+                f"mobile:session:id raw result: "
+                f"{session_id_result!r}"
             )
 
-            return session_id
+            if isinstance(session_id_result, dict):
+                observability_session_id = (
+                    session_id_result.get("sessionId")
+                    or session_id_result.get("session_id")
+                    or session_id_result.get("id")
+                )
+            elif session_id_result is not None:
+                observability_session_id = str(
+                    session_id_result
+                ).strip()
 
-    except Exception as exc:
+            if observability_session_id:
+                print(
+                    f"Using mobile:session:id value: "
+                    f"{observability_session_id}"
+                )
+        except Exception as exc:
+            print(
+                f"WARNING: mobile:session:id failed: {exc}"
+            )
 
+    # 3) Final fallback: driver.session_id
+    if not observability_session_id and appium_driver_session_id:
+        observability_session_id = str(
+            appium_driver_session_id
+        ).strip()
         print(
-            "Warning: mobile:session:id command failed: "
-            f"{exc}"
+            f"Using Appium driver.session_id as fallback: "
+            f"{observability_session_id}"
         )
-
-    # Fallback to Appium driver session ID
-    fallback_session_id = getattr(
-        driver,
-        "session_id",
-        None
-    )
-
-    if fallback_session_id:
-
-        print(
-            "Using Appium driver.session_id as fallback: "
-            f"{fallback_session_id}"
-        )
-
-        return fallback_session_id
 
     print(
-        "ERROR: Could not capture Observability Session ID"
+        f"Final Session ID selected for Observability: "
+        f"{observability_session_id}"
     )
+    print(
+        "Session ID comparison with Appium ID: "
+        f"{str(appium_driver_session_id) == str(observability_session_id)}"
+    )
+    print("======================================\n")
 
-    return None
+    return observability_session_id
 
 
 # ============================================================
@@ -331,7 +368,6 @@ def execute_step(driver, step_name, action):
 def test_app_lifecycle():
 
     driver = None
-
     observability_session_id = None
 
     try:
@@ -343,8 +379,8 @@ def test_app_lifecycle():
         driver = create_driver()
 
         # Capture session ID while driver session is active
-        observability_session_id = (
-            get_observability_session_id(driver)
+        observability_session_id = get_observability_session_id(
+            driver
         )
 
         # ====================================================
@@ -442,34 +478,41 @@ def test_app_lifecycle():
                 )
 
         # ====================================================
-        # WAIT 60 SECONDS FOR PCLOUDY PERFORMANCE DATA
+        # COLLECT OBSERVABILITY APIs
+        # (pcloudy_observability.py already waits 120s internally)
         # ====================================================
 
         if observability_session_id:
 
             print("\n==========================================")
-            print("Waiting 60 seconds for pCloudy performance data")
-            print("==========================================")
-
-            time.sleep(60)
-
-            # =================================================
-            # COLLECT OBSERVABILITY APIs
-            # =================================================
-
-            print("\n==========================================")
             print("Starting App Performance Observability APIs")
             print("==========================================")
+            print(
+                "[DEBUG] Session ID passed to collect_observability: "
+                f"{observability_session_id}"
+            )
+            print(
+                "[DEBUG] PCLOUDY_TOKEN configured: "
+                f"{bool(os.getenv('PCLOUDY_TOKEN', '').strip())}"
+            )
+            print(
+                "[DEBUG] PCLOUDY_ORIGIN: "
+                f"{os.getenv('PCLOUDY_ORIGIN', 'https://observability-device.pcloudy.com')}"
+            )
 
             try:
 
                 result = collect_observability(
                     session_id=observability_session_id,
                     output_dir=OBSERVABILITY_RESULTS_DIR,
+                    token=os.getenv("PCLOUDY_TOKEN", ""),
+                    origin=os.getenv(
+                        "PCLOUDY_ORIGIN",
+                        "https://observability-device.pcloudy.com"
+                    ),
                 )
 
                 print("\nObservability collection completed")
-
                 print(
                     "Observability summary status: "
                     f"{result.get('status', 'COMPLETED')}"
@@ -481,7 +524,6 @@ def test_app_lifecycle():
                     "WARNING: Observability collection failed: "
                     f"{exc}"
                 )
-
                 traceback.print_exc()
 
         else:
