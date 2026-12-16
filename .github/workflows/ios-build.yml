@@ -15,7 +15,7 @@ jobs:
   # then upload it as a current-run artifact for downstream jobs.
   find-download-verify-ipa:
     name: Find, Download and Verify IPA
-    runs-on: macos-15
+    runs-on: macos-14-large
     timeout-minutes: 15
     outputs:
       found: ${{ steps.find_artifact.outputs.found }}
