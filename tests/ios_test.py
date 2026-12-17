@@ -354,18 +354,10 @@ def test_app_lifecycle():
             print("Starting App Performance Observability APIs")
             print("==========================================")
             print(f"[DEBUG] Session ID passed to collect_observability: {observability_session_id}")
-            print(f"[DEBUG] PCLOUDY_TOKEN configured: {bool(os.getenv('PCLOUDY_TOKEN', '').strip())}")
-            print(f"[DEBUG] PCLOUDY_ORIGIN: {os.getenv('PCLOUDY_ORIGIN', 'https://observability-device.pcloudy.com')}")
-
             try:
                 result = collect_observability(
                     session_id=observability_session_id,
                     output_dir=OBSERVABILITY_RESULTS_DIR,
-                    token=os.getenv("PCLOUDY_TOKEN", ""),
-                    origin=os.getenv(
-                        "PCLOUDY_ORIGIN",
-                        "https://observability-device.pcloudy.com"
-                    ),
                 )
 
                 print("\nObservability collection completed")
