@@ -11,9 +11,10 @@ permissions:
   actions: read
 
 jobs:
+  # ============================================================
   # JOB 1: Find a recent successful IPA, download it, verify it,
   # then upload it as a current-run artifact for downstream jobs.
-  # Ubuntu is sufficient; no Xcode or macOS tools are needed here.
+  # ============================================================
   find-download-verify-ipa:
     name: Find, Download and Verify IPA
     runs-on: ubuntu-latest
@@ -88,8 +89,9 @@ jobs:
           path: ipa-work/MyDemoApp.ipa
           retention-days: 1
 
-  # JOB 2: Build/package/upload a new IPA only when no reusable IPA was found.
-  # This is the only job that requires macOS and Xcode.
+  # ============================================================
+  # JOB 2: Build/package/upload a new IPA only when no reusable IPA
+  # ============================================================
   build-package-upload-ipa:
     name: Build, Package and Upload IPA
     runs-on: macos-15
@@ -139,8 +141,9 @@ jobs:
           path: ipa-work/MyDemoApp.ipa
           retention-days: 1
 
-  # JOB 3: pCloudy upload/check, resign, wait, fetch filename and instrumentation.
-  # Ubuntu is sufficient because this job uses HTTP APIs, curl and jq only.
+  # ============================================================
+  # JOB 3: Upload IPA to pCloudy, resign, instrument
+  # ============================================================
   upload-ipa-to-pcloudy:
     name: Upload IPA to pCloudy
     runs-on: ubuntu-latest
@@ -275,9 +278,9 @@ jobs:
           echo "instrumented_app=$APP_NAME" >> "$GITHUB_OUTPUT"
           echo "Using app for testing: $APP_NAME"
 
-  # JOB 4: Python setup and Appium tests.
-  # The tests run remotely on pCloudy, so this job does not need a Mac
-  # as long as ios_test.py does not invoke local macOS-only tools.
+  # ============================================================
+  # JOB 4: Run Appium tests + collect observability + display R1-R7
+  # ============================================================
   run-ios-appium-tests:
     name: Run iOS Appium Tests
     runs-on: ubuntu-latest
@@ -308,6 +311,16 @@ jobs:
           echo "iOS test file found."
           python -m py_compile tests/ios_test.py
 
+          if [ -f tests/pcloudy_observability.py ]; then
+            python -m py_compile tests/pcloudy_observability.py
+            echo "pcloudy_observability.py found."
+          elif [ -f .github/automation/pcloudy_observability.py ]; then
+            python -m py_compile .github/automation/pcloudy_observability.py
+            echo "pcloudy_observability.py found in .github/automation."
+          else
+            echo "WARNING: pcloudy_observability.py not found at expected paths."
+          fi
+
       - name: Get Observability API Access Token
         id: observability_auth
         env:
@@ -327,8 +340,41 @@ jobs:
           echo "::add-mask::$TOKEN"
           echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
 
-      # ios_test.py closes the Appium session, waits 60 seconds, then calls all 7 observability APIs.
+      - name: Check Available iOS Devices
+        id: devices
+        env:
+          PCLOUDY_TOKEN: ${{ steps.observability_auth.outputs.token }}
+          TARGET_DEVICE: APPLE_iPhone15_iOS_26.5.0_f5299
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          RESPONSE=$(curl -fsS -X POST "https://device.pcloudy.com/api/devices" \
+            -H "Content-Type: application/json" \
+            -d "{\"token\":\"$PCLOUDY_TOKEN\",\"duration\":20,\"platform\":\"ios\",\"available_now\":true}")
+
+          echo "$RESPONSE" > pcloudy-ios-devices.json
+          echo "Available iOS devices:"
+          jq -r '
+            .result.models[]?
+            | select(.available == true)
+            | "\(.full_name) | \(.display_name // .name // "-") | iOS \(.version // "-")"
+          ' pcloudy-ios-devices.json || true
+
+          FOUND=$(jq -r --arg D "$TARGET_DEVICE" '
+            [.result.models[]? | select(.full_name == $D and .available == true)] | length
+          ' pcloudy-ios-devices.json)
+
+          if [ "$FOUND" -eq 0 ]; then
+            echo "WARNING: Target device not available right now: $TARGET_DEVICE"
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Target device is available: $TARGET_DEVICE"
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Run iOS Appium Tests and Collect Observability
+        if: steps.devices.outputs.available == 'true'
         env:
           PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
           PCLOUDY_API_KEY: ${{ secrets.PCLOUDY_API_KEY }}
@@ -343,7 +389,137 @@ jobs:
           IOS_BUNDLE_ID: com.saucelabs.mydemo.app.ios
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
         shell: bash
-        run: pytest tests/ios_test.py -v --junitxml=pytest-report.xml
+        run: |
+          set -euo pipefail
+          mkdir -p performance-results/observability
+          pytest tests/ios_test.py -v --junitxml=pytest-report.xml
+
+      - name: Skip Tests Because Device Unavailable
+        if: steps.devices.outputs.available != 'true'
+        shell: bash
+        run: |
+          echo "Skipping Appium tests because target iOS device is not available."
+          {
+            echo "## iOS Appium Test Status"
+            echo ""
+            echo "- **Status:** SKIPPED"
+            echo "- **Reason:** Target device not available"
+            echo "- **Device:** \`APPLE_iPhone15_iOS_26.5.0_f5299\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      # ============================================================
+      # DISPLAY R1–R7 OBSERVABILITY RESULTS
+      # ============================================================
+      - name: Display Observability API Results (R1–R7)
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          OBS_DIR="performance-results/observability"
+
+          echo "=========================================="
+          echo "pCloudy Observability Results (R1–R7)"
+          echo "=========================================="
+
+          {
+            echo "## pCloudy Observability Results (R1–R7)"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ ! -d "$OBS_DIR" ]; then
+            echo "WARNING: Observability results directory not found: $OBS_DIR"
+            {
+              echo "No observability results directory found."
+              echo "Session likely failed or was skipped before API collection."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          declare -A ENDPOINTS=(
+            ["R1"]="session-details.json"
+            ["R2"]="session-issues.json"
+            ["R3"]="network-analysis.json"
+            ["R4"]="ui-jank-analysis.json"
+            ["R5"]="key-observations.json"
+            ["R6"]="jank-frame-analysis.json"
+            ["R7"]="network-apdex.json"
+          )
+
+          if [ -f "$OBS_DIR/observability-summary.json" ]; then
+            echo ""
+            echo "----- OBSERVABILITY SUMMARY -----"
+            cat "$OBS_DIR/observability-summary.json"
+            echo ""
+            {
+              echo "### Summary"
+              echo '```json'
+              cat "$OBS_DIR/observability-summary.json"
+              echo '```'
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          for KEY in R1 R2 R3 R4 R5 R6 R7; do
+            FILE="${ENDPOINTS[$KEY]}"
+            PATH_FILE="$OBS_DIR/$FILE"
+
+            echo ""
+            echo "=========================================="
+            echo "$KEY -> $FILE"
+            echo "=========================================="
+
+            {
+              echo "### $KEY — \`$FILE\`"
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+
+            if [ ! -f "$PATH_FILE" ]; then
+              echo "FILE MISSING: $PATH_FILE"
+              echo "**Status:** MISSING" >> "$GITHUB_STEP_SUMMARY"
+              echo "" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+
+            cat "$PATH_FILE"
+            echo ""
+
+            SUCCESS=$(jq -r '.success // empty' "$PATH_FILE" 2>/dev/null || true)
+            HTTP_STATUS=$(jq -r '.http_status // empty' "$PATH_FILE" 2>/dev/null || true)
+            ERROR=$(jq -r '.error // empty' "$PATH_FILE" 2>/dev/null || true)
+            MESSAGE=$(jq -r '
+              .response.message
+              // .response.error
+              // .response.data.msg
+              // empty
+            ' "$PATH_FILE" 2>/dev/null || true)
+
+            {
+              echo "- **success:** \`${SUCCESS:-n/a}\`"
+              echo "- **http_status:** \`${HTTP_STATUS:-n/a}\`"
+              if [ -n "${ERROR:-}" ] && [ "$ERROR" != "null" ]; then
+                echo "- **error:** \`$ERROR\`"
+              fi
+              if [ -n "${MESSAGE:-}" ] && [ "$MESSAGE" != "null" ]; then
+                echo "- **message:** \`$MESSAGE\`"
+              fi
+              echo ""
+              echo "<details><summary>Full JSON</summary>"
+              echo ""
+              echo '```json'
+              cat "$PATH_FILE"
+              echo '```'
+              echo ""
+              echo "</details>"
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          echo ""
+          echo "=========================================="
+          echo "Observability display completed"
+          echo "=========================================="
 
       - name: Stage Test Reports and Performance Observability for Report Job
         if: always()
@@ -354,10 +530,13 @@ jobs:
             pytest-report.xml
             app-screenshot.png
             performance-results/observability/**
+            pcloudy-ios-devices.json
           if-no-files-found: ignore
           retention-days: 1
 
-  # JOB 5: Always upload test reports, even if tests fail.
+  # ============================================================
+  # JOB 5: Always upload test reports, even if tests fail
+  # ============================================================
   upload-test-reports:
     name: Upload Test Reports
     runs-on: ubuntu-latest
