@@ -347,6 +347,13 @@ def test_app_lifecycle():
                 print(f"Session close warning: {exc}")
 
         # ====================================================
+        # WAIT 2 MINUTES FOR PCLOUDY OBSERVABILITY DATA UPLOAD
+        # ====================================================
+        if observability_session_id:
+            print("\nWaiting 120 seconds for pCloudy observability data processing...")
+            time.sleep(120)
+
+        # ====================================================
         # COLLECT OBSERVABILITY APIs
         # ====================================================
         if observability_session_id:
