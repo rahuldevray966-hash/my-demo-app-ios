@@ -16,7 +16,7 @@ from pcloudy_observability import collect_observability
 
 BUNDLE_ID = os.getenv(
     "IOS_BUNDLE_ID",
-    "com.saucelabs.mydemo.app.ios"
+    "com.saucelabs.mydemo.app.ios"          # ← Change this if resigning changed the Bundle ID
 )
 
 DEVICE_NAME = os.getenv(
@@ -32,9 +32,10 @@ IOS_VERSION = os.getenv(
 PCLOUDY_USERNAME = os.environ["PCLOUDY_USERNAME"]
 PCLOUDY_API_KEY = os.environ["PCLOUDY_API_KEY"]
 
+# IMPORTANT: This must exactly match the IPA name uploaded in pCloudy
 PCLOUDY_APP_NAME = os.getenv(
     "PCLOUDY_APP_NAME",
-    "MyDemoApp.ipa"
+    "MyDemoApp_Resigned1797524304788.ipa"   # ← Use the exact resigned name that is uploaded
 )
 
 PCLOUDY_APPIUM_URL = (
@@ -69,95 +70,43 @@ def create_driver():
     options.set_capability("appium:deviceName", DEVICE_NAME)
     options.set_capability("appium:platformVersion", IOS_VERSION)
     options.set_capability("appium:bundleId", BUNDLE_ID)
+
+    # Very important for fixing "unknown to FrontBoard"
     options.set_capability("appium:noReset", False)
+    options.set_capability("appium:fullReset", True)      # ← Forces clean install every time
     options.set_capability("appium:newCommandTimeout", 600)
 
     # pCloudy Authentication
-    options.set_capability(
-        "pCloudy_Username",
-        PCLOUDY_USERNAME
-    )
+    options.set_capability("pCloudy_Username", PCLOUDY_USERNAME)
+    options.set_capability("pCloudy_ApiKey", PCLOUDY_API_KEY)
 
-    options.set_capability(
-        "pCloudy_ApiKey",
-        PCLOUDY_API_KEY
-    )
-
-    # App and Device
-    options.set_capability(
-        "pCloudy_ApplicationName",
-        PCLOUDY_APP_NAME
-    )
-
-    options.set_capability(
-        "pCloudy_DeviceName",
-        DEVICE_NAME
-    )
-
-    options.set_capability(
-        "pCloudy_DeviceVersion",
-        IOS_VERSION
-    )
-
-    options.set_capability(
-        "pCloudy_DurationInMinutes",
-        20
-    )
+    # App and Device (most important for installation)
+    options.set_capability("pCloudy_ApplicationName", PCLOUDY_APP_NAME)
+    options.set_capability("pCloudy_DeviceName", DEVICE_NAME)
+    options.set_capability("pCloudy_DeviceVersion", IOS_VERSION)
+    options.set_capability("pCloudy_DurationInMinutes", 20)
 
     # Performance / Observability
-    options.set_capability(
-        "pCloudy_EnablePerformanceData",
-        True
-    )
-
-    options.set_capability(
-        "appPerformance",
-        True
-    )
-
-    options.set_capability(
-        "pCloudy_EnableVideo",
-        True
-    )
-
-    options.set_capability(
-        "pCloudy_EnableDeviceLogs",
-        True
-    )
-
-    # Optional network logs (if supported on iOS)
-    options.set_capability(
-        "pCloudy_EnableNetworkLogs",
-        True
-    )
+    options.set_capability("pCloudy_EnablePerformanceData", True)
+    options.set_capability("appPerformance", True)
+    options.set_capability("pCloudy_EnableVideo", True)
+    options.set_capability("pCloudy_EnableDeviceLogs", True)
+    options.set_capability("pCloudy_EnableNetworkLogs", True)
 
     # pCloudy Build Grouping
-    options.set_capability(
-        "project",
-        "MyDemoApp-iOS"
-    )
-
-    options.set_capability(
-        "build",
-        "Appium Build"
-    )
-
-    options.set_capability(
-        "name",
-        "iOS Performance Observability"
-    )
+    options.set_capability("project", "MyDemoApp-iOS")
+    options.set_capability("build", "Appium Build")
+    options.set_capability("name", "iOS Performance Observability")
 
     # Appium Version
-    options.set_capability(
-        "appiumVersion",
-        "3.8.0"
-    )
+    options.set_capability("appiumVersion", "3.8.0")
 
     print("\n===== pCloudy iOS Configuration =====")
     print(f"Device      : {DEVICE_NAME}")
     print(f"iOS Version : {IOS_VERSION}")
     print(f"Bundle ID   : {BUNDLE_ID}")
     print(f"Application : {PCLOUDY_APP_NAME}")
+    print("fullReset   : True (clean install)")
     print("Performance : Enabled")
     print("Video       : Enabled")
     print("Device Logs : Enabled")
@@ -177,10 +126,6 @@ def create_driver():
 
 # ============================================================
 # CAPTURE OBSERVABILITY SESSION ID
-# Priority:
-#   1) mobile:prsession:id  (APM / Observability ID)
-#   2) mobile:session:id
-#   3) driver.session_id
 # ============================================================
 
 def get_observability_session_id(driver):
@@ -191,12 +136,9 @@ def get_observability_session_id(driver):
 
     observability_session_id = None
 
-    # 1) Try mobile:prsession:id (performance / APM session)
+    # 1) Try mobile:prsession:id
     try:
-        pr_result = driver.execute_script(
-            "mobile:prsession:id",
-            {}
-        )
+        pr_result = driver.execute_script("mobile:prsession:id", {})
         print(f"mobile:prsession:id raw result: {pr_result!r}")
 
         if isinstance(pr_result, dict):
@@ -211,27 +153,15 @@ def get_observability_session_id(driver):
             observability_session_id = str(pr_result).strip()
 
         if observability_session_id:
-            print(
-                f"Using mobile:prsession:id value: "
-                f"{observability_session_id}"
-            )
+            print(f"Using mobile:prsession:id value: {observability_session_id}")
     except Exception as exc:
-        print(
-            f"WARNING: mobile:prsession:id failed "
-            f"(may not be supported): {exc}"
-        )
+        print(f"WARNING: mobile:prsession:id failed (may not be supported): {exc}")
 
     # 2) Fallback: mobile:session:id
     if not observability_session_id:
         try:
-            session_id_result = driver.execute_script(
-                "mobile:session:id",
-                {}
-            )
-            print(
-                f"mobile:session:id raw result: "
-                f"{session_id_result!r}"
-            )
+            session_id_result = driver.execute_script("mobile:session:id", {})
+            print(f"mobile:session:id raw result: {session_id_result!r}")
 
             if isinstance(session_id_result, dict):
                 observability_session_id = (
@@ -240,38 +170,20 @@ def get_observability_session_id(driver):
                     or session_id_result.get("id")
                 )
             elif session_id_result is not None:
-                observability_session_id = str(
-                    session_id_result
-                ).strip()
+                observability_session_id = str(session_id_result).strip()
 
             if observability_session_id:
-                print(
-                    f"Using mobile:session:id value: "
-                    f"{observability_session_id}"
-                )
+                print(f"Using mobile:session:id value: {observability_session_id}")
         except Exception as exc:
-            print(
-                f"WARNING: mobile:session:id failed: {exc}"
-            )
+            print(f"WARNING: mobile:session:id failed: {exc}")
 
-    # 3) Final fallback: driver.session_id
+    # 3) Final fallback
     if not observability_session_id and appium_driver_session_id:
-        observability_session_id = str(
-            appium_driver_session_id
-        ).strip()
-        print(
-            f"Using Appium driver.session_id as fallback: "
-            f"{observability_session_id}"
-        )
+        observability_session_id = str(appium_driver_session_id).strip()
+        print(f"Using Appium driver.session_id as fallback: {observability_session_id}")
 
-    print(
-        f"Final Session ID selected for Observability: "
-        f"{observability_session_id}"
-    )
-    print(
-        "Session ID comparison with Appium ID: "
-        f"{str(appium_driver_session_id) == str(observability_session_id)}"
-    )
+    print(f"Final Session ID selected for Observability: {observability_session_id}")
+    print(f"Session ID comparison with Appium ID: {str(appium_driver_session_id) == str(observability_session_id)}")
     print("======================================\n")
 
     return observability_session_id
@@ -281,15 +193,7 @@ def get_observability_session_id(driver):
 # PCLOUDY STEP REPORTING
 # ============================================================
 
-def report_step(
-    driver,
-    step_name,
-    start_time,
-    end_time,
-    status,
-    reason="",
-    stack_trace=""
-):
+def report_step(driver, step_name, start_time, end_time, status, reason="", stack_trace=""):
 
     params = {
         "stepName": step_name,
@@ -304,17 +208,9 @@ def report_step(
     print(params)
 
     try:
-
-        driver.execute_script(
-            "mobile:report:step",
-            params
-        )
-
+        driver.execute_script("mobile:report:step", params)
     except Exception as exc:
-
-        print(
-            f"Warning: Could not report step: {exc}"
-        )
+        print(f"Warning: Could not report step: {exc}")
 
 
 # ============================================================
@@ -326,9 +222,7 @@ def execute_step(driver, step_name, action):
     start_time = get_time()
 
     try:
-
         action()
-
         end_time = get_time()
 
         report_step(
@@ -338,11 +232,9 @@ def execute_step(driver, step_name, action):
             end_time=end_time,
             status="PASS",
         )
-
         print(f"STEP PASSED: {step_name}")
 
     except Exception as exc:
-
         end_time = get_time()
 
         report_step(
@@ -354,9 +246,7 @@ def execute_step(driver, step_name, action):
             reason=str(exc),
             stack_trace=traceback.format_exc(),
         )
-
         print(f"STEP FAILED: {step_name}")
-
         raise
 
 
@@ -371,22 +261,17 @@ def test_app_lifecycle():
     observability_session_id = None
 
     try:
-
         # ====================================================
         # CREATE APPIUM SESSION
         # ====================================================
-
         driver = create_driver()
 
         # Capture session ID while driver session is active
-        observability_session_id = get_observability_session_id(
-            driver
-        )
+        observability_session_id = get_observability_session_id(driver)
 
         # ====================================================
         # STEP 1 - APP LAUNCH AND INITIAL WAIT
         # ====================================================
-
         execute_step(
             driver,
             "App Launch and Initial Wait",
@@ -396,7 +281,6 @@ def test_app_lifecycle():
         # ====================================================
         # STEP 2 - BACKGROUND APPLICATION
         # ====================================================
-
         execute_step(
             driver,
             "Background Application",
@@ -406,7 +290,6 @@ def test_app_lifecycle():
         # ====================================================
         # STEP 3 - ACTIVATE APPLICATION
         # ====================================================
-
         execute_step(
             driver,
             "Activate Application",
@@ -416,7 +299,6 @@ def test_app_lifecycle():
         # ====================================================
         # STEP 4 - WAIT AFTER FOREGROUND
         # ====================================================
-
         execute_step(
             driver,
             "Wait After Foreground",
@@ -426,7 +308,6 @@ def test_app_lifecycle():
         # ====================================================
         # STEP 5 - TERMINATE APPLICATION
         # ====================================================
-
         execute_step(
             driver,
             "Terminate Application",
@@ -436,7 +317,6 @@ def test_app_lifecycle():
         # ====================================================
         # STEP 6 - RELAUNCH APPLICATION
         # ====================================================
-
         execute_step(
             driver,
             "Relaunch Application",
@@ -446,7 +326,6 @@ def test_app_lifecycle():
         # ====================================================
         # STEP 7 - WAIT AFTER RELAUNCH
         # ====================================================
-
         execute_step(
             driver,
             "Wait After Relaunch",
@@ -456,52 +335,29 @@ def test_app_lifecycle():
         print("\nALL APP LIFECYCLE STEPS PASSED")
 
     finally:
-
         # ====================================================
         # CLOSE APPIUM SESSION
         # ====================================================
-
         if driver is not None:
-
             print("\nClosing Appium session...")
-
             try:
-
                 driver.quit()
-
                 print("Appium session closed")
-
             except Exception as exc:
-
-                print(
-                    f"Session close warning: {exc}"
-                )
+                print(f"Session close warning: {exc}")
 
         # ====================================================
         # COLLECT OBSERVABILITY APIs
-        # (pcloudy_observability.py already waits 120s internally)
         # ====================================================
-
         if observability_session_id:
-
             print("\n==========================================")
             print("Starting App Performance Observability APIs")
             print("==========================================")
-            print(
-                "[DEBUG] Session ID passed to collect_observability: "
-                f"{observability_session_id}"
-            )
-            print(
-                "[DEBUG] PCLOUDY_TOKEN configured: "
-                f"{bool(os.getenv('PCLOUDY_TOKEN', '').strip())}"
-            )
-            print(
-                "[DEBUG] PCLOUDY_ORIGIN: "
-                f"{os.getenv('PCLOUDY_ORIGIN', 'https://observability-device.pcloudy.com')}"
-            )
+            print(f"[DEBUG] Session ID passed to collect_observability: {observability_session_id}")
+            print(f"[DEBUG] PCLOUDY_TOKEN configured: {bool(os.getenv('PCLOUDY_TOKEN', '').strip())}")
+            print(f"[DEBUG] PCLOUDY_ORIGIN: {os.getenv('PCLOUDY_ORIGIN', 'https://observability-device.pcloudy.com')}")
 
             try:
-
                 result = collect_observability(
                     session_id=observability_session_id,
                     output_dir=OBSERVABILITY_RESULTS_DIR,
@@ -513,21 +369,12 @@ def test_app_lifecycle():
                 )
 
                 print("\nObservability collection completed")
-                print(
-                    "Observability summary status: "
-                    f"{result.get('status', 'COMPLETED')}"
-                )
+                print(f"Observability summary status: {result.get('status', 'COMPLETED')}")
 
             except Exception as exc:
-
-                print(
-                    "WARNING: Observability collection failed: "
-                    f"{exc}"
-                )
+                print(f"WARNING: Observability collection failed: {exc}")
                 traceback.print_exc()
-
         else:
-
             print(
                 "WARNING: Observability API collection skipped "
                 "because session ID was not available."
