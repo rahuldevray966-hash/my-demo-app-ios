@@ -418,7 +418,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p performance-results/observability
-          pytest tests/ios_test.py -v --junitxml=pytest-report.xml
+          pytest tests/ios_test.py -v -s --capture=tee-sys --junitxml=pytest-report.xml
 
       - name: Skip Tests Because Device Unavailable
         if: steps.devices.outputs.available != 'true'
