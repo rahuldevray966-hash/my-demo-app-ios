@@ -161,7 +161,25 @@ jobs:
 
       - name: Verify IPA for pCloudy
         shell: bash
-        run: test -f downloaded-ipa/MyDemoApp.ipa
+        run: |
+          set -euo pipefail
+          test -s downloaded-ipa/MyDemoApp.ipa
+          ls -lh downloaded-ipa/MyDemoApp.ipa
+          python3 - <<'PYTHON'
+          import plistlib, zipfile
+          ipa = "downloaded-ipa/MyDemoApp.ipa"
+          with zipfile.ZipFile(ipa) as z:
+              plist_paths = [n for n in z.namelist()
+                             if n.startswith("Payload/") and n.endswith(".app/Info.plist")]
+              if not plist_paths:
+                  raise SystemExit("No Payload/*.app/Info.plist found in IPA")
+              info = plistlib.loads(z.read(plist_paths[0]))
+          bundle_id = info.get("CFBundleIdentifier", "")
+          print("Original IPA Bundle ID:", bundle_id)
+          print("App Name:", info.get("CFBundleName", "unknown"))
+          if bundle_id != "com.saucelabs.mydemo.app.ios":
+              raise SystemExit("Unexpected IPA Bundle ID; expected com.saucelabs.mydemo.app.ios")
+          PYTHON
 
       - name: Get pCloudy Access Token
         id: auth
@@ -212,8 +230,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          RESPONSE=$(curl -fsS -X POST https://device.pcloudy.com/api/resign/initiate -H "Content-Type: application/json" -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\"}")
-          echo "$RESPONSE" | jq .
+          HTTP_CODE=$(curl -sS -o resign-initiate.json -w '%{http_code}' -X POST https://device.pcloudy.com/api/resign/initiate -H "Content-Type: application/json" -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\"}")
+          echo "Resign initiate HTTP status: $HTTP_CODE"
+          cat resign-initiate.json | jq . || cat resign-initiate.json
+          [ "$HTTP_CODE" = "200" ] || { echo "Resign initiate HTTP request failed"; exit 1; }
+          RESPONSE=$(cat resign-initiate.json)
           CODE=$(echo "$RESPONSE" | jq -r '.result.code')
           RESIGN_TOKEN=$(echo "$RESPONSE" | jq -r '.result.resign_token')
           if [ "$CODE" != "200" ] || [ -z "$RESIGN_TOKEN" ] || [ "$RESIGN_TOKEN" = "null" ]; then
@@ -252,8 +273,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          RESPONSE=$(curl -fsS -X POST https://device.pcloudy.com/api/resign/download -H "Content-Type: application/json" -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\",\"resign_token\":\"$RESIGN_TOKEN\"}")
-          echo "$RESPONSE" | jq .
+          HTTP_CODE=$(curl -sS -o resign-download.json -w '%{http_code}' -X POST https://device.pcloudy.com/api/resign/download -H "Content-Type: application/json" -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\",\"resign_token\":\"$RESIGN_TOKEN\"}")
+          echo "Resign download API HTTP status: $HTTP_CODE"
+          cat resign-download.json | jq . || cat resign-download.json
+          [ "$HTTP_CODE" = "200" ] || { echo "Resign download API request failed"; exit 1; }
+          RESPONSE=$(cat resign-download.json)
           CODE=$(echo "$RESPONSE" | jq -r '.result.code')
           APP_NAME=$(echo "$RESPONSE" | jq -r '.result.resign_file')
           if [ "$CODE" != "200" ] || [ -z "$APP_NAME" ] || [ "$APP_NAME" = "null" ]; then
@@ -262,6 +286,7 @@ jobs:
           fi
           echo "app_name=$APP_NAME" >> "$GITHUB_OUTPUT"
           echo "Fresh resigned app: $APP_NAME"
+          echo "pCloudy returned the resigned filename. This response alone does not prove the IPA bytes or resigned Bundle ID were downloaded/verified."
 
       - name: Instrument IPA for App Performance
         id: instrument
@@ -290,10 +315,6 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
-
-      - name: Initialize Observability Results Directory
-        shell: bash
-        run: mkdir -p performance-results/observability
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -348,8 +369,7 @@ jobs:
         id: devices
         env:
           PCLOUDY_TOKEN: ${{ steps.observability_auth.outputs.token }}
-          # Preference is matched case-insensitively against pCloudy's API full_name.
-          TARGET_DEVICE: APPLE_iPhone15_iOS_26.5.0_f5299
+          TARGET_DEVICE: Apple_iPhone15_Ios_26.5.0_f5299
         shell: bash
         run: |
           set -euo pipefail
@@ -366,35 +386,16 @@ jobs:
             | "\(.full_name) | \(.display_name // .name // "-") | iOS \(.version // "-")"
           ' pcloudy-ios-devices.json || true
 
-          # pCloudy may vary the capitalization of full_name between config
-          # and API responses. Match case-insensitively, then pass the exact
-          # API-returned full_name to Appium.
-          MATCH=$(jq -c --arg D "$TARGET_DEVICE" '
-            [
-              .result.models[]?
-              | select(.available == true)
-              | select((.full_name // "" | ascii_downcase) == ($D | ascii_downcase))
-            ][0] // empty
+          FOUND=$(jq -r --arg D "$TARGET_DEVICE" '
+            [.result.models[]? | select(.full_name == $D and .available == true)] | length
           ' pcloudy-ios-devices.json)
 
-          if [ -z "$MATCH" ]; then
-            echo "WARNING: Preferred target device is not available: $TARGET_DEVICE"
+          if [ "$FOUND" -eq 0 ]; then
+            echo "WARNING: Target device not available right now: $TARGET_DEVICE"
             echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "device_name=" >> "$GITHUB_OUTPUT"
-            echo "ios_version=" >> "$GITHUB_OUTPUT"
-            echo "display_name=" >> "$GITHUB_OUTPUT"
           else
-            DEVICE_NAME=$(echo "$MATCH" | jq -r '.full_name')
-            IOS_VERSION=$(echo "$MATCH" | jq -r '.version // empty')
-            DISPLAY_NAME=$(echo "$MATCH" | jq -r '.display_name // .name // .full_name')
-
-            echo "Matched device: $DISPLAY_NAME"
-            echo "Exact pCloudy device ID: $DEVICE_NAME"
-            echo "iOS version: $IOS_VERSION"
+            echo "Target device is available: $TARGET_DEVICE"
             echo "available=true" >> "$GITHUB_OUTPUT"
-            echo "device_name=$DEVICE_NAME" >> "$GITHUB_OUTPUT"
-            echo "ios_version=$IOS_VERSION" >> "$GITHUB_OUTPUT"
-            echo "display_name=$DISPLAY_NAME" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Run iOS Appium Tests and Collect Observability
@@ -407,8 +408,9 @@ jobs:
           PCLOUDY_ORIGIN: https://observability-device.pcloudy.com
           PCLOUDY_RESULTS_DIR: performance-results/observability
           PCLOUDY_APP_NAME: ${{ needs.upload-ipa-to-pcloudy.outputs.app_name }}
-          PCLOUDY_DEVICE_NAME: ${{ steps.devices.outputs.device_name }}
-          PCLOUDY_IOS_VERSION: ${{ steps.devices.outputs.ios_version }}
+          PYTHONPATH: ${{ github.workspace }}/tests:${{ github.workspace }}/.github/automation
+          PCLOUDY_DEVICE_NAME: Apple_iPhone15_Ios_26.5.0_f5299
+          PCLOUDY_IOS_VERSION: "26.5.0"
           PCLOUDY_APPIUM_VERSION: "3.8.0"
           IOS_BUNDLE_ID: com.saucelabs.mydemo.app.ios
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
@@ -428,8 +430,7 @@ jobs:
             echo ""
             echo "- **Status:** SKIPPED"
             echo "- **Reason:** Target device not available"
-            echo "- **Preferred device:** \`APPLE_iPhone15_iOS_26.5.0_f5299\`"
-            echo "- **Action:** Appium tests skipped; workflow will continue."
+            echo "- **Device:** \`Apple_iPhone15_Ios_26.5.0_f5299\`"
           } >> "$GITHUB_STEP_SUMMARY"
           exit 0
 
@@ -453,11 +454,11 @@ jobs:
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ ! -d "$OBS_DIR" ] || ! find "$OBS_DIR" -maxdepth 1 -type f -name '*.json' -print -quit | grep -q .; then
-            echo "No observability JSON results were generated (tests may have been skipped or the session/API collection did not complete)."
+          if [ ! -d "$OBS_DIR" ]; then
+            echo "WARNING: Observability results directory not found: $OBS_DIR"
             {
-              echo "No observability JSON results were generated."
-              echo "Tests may have been skipped, or the pCloudy session/API collection did not complete."
+              echo "No observability results directory found."
+              echo "Session likely failed or was skipped before API collection."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
