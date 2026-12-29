@@ -415,8 +415,17 @@ jobs:
           DEVICE=$(jq -r '
             .result.models[]?
             | select(.available == true)
+            | select((.version // "0") | tonumber >= 15)
             | .full_name
           ' pcloudy-ios-devices.json | head -n 1)
+
+          if [ -z "$DEVICE" ] || [ "$DEVICE" = "null" ]; then
+            DEVICE=$(jq -r '
+              .result.models[]?
+              | select(.available == true)
+              | .full_name
+            ' pcloudy-ios-devices.json | head -n 1)
+          fi
 
           if [ -z "$DEVICE" ] || [ "$DEVICE" = "null" ]; then
             echo "No available iOS device found"
