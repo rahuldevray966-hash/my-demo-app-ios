@@ -15,7 +15,6 @@ env:
   WORKSPACE: "My Demo App.xcworkspace"
   SCHEME: "My Demo App"
   APP_PRODUCT_NAME: "My Demo App"
-  PCLOUDY_DEVICE_NAME: Apple_iPhone15_Ios_26.5.0_f5299
   PCLOUDY_IOS_VERSION: "26.5.0"
   PCLOUDY_APPIUM_VERSION: "3.8.0"
   PCLOUDY_API_URL: https://device.pcloudy.com
@@ -396,7 +395,6 @@ jobs:
         id: devices
         env:
           PCLOUDY_TOKEN: ${{ steps.observability_auth.outputs.token }}
-          TARGET_DEVICE: ${{ env.PCLOUDY_DEVICE_NAME }}
         shell: bash
         run: |
           set -euo pipefail
@@ -406,6 +404,7 @@ jobs:
             -d "{\"token\":\"$PCLOUDY_TOKEN\",\"duration\":20,\"platform\":\"ios\",\"available_now\":true}")
 
           echo "$RESPONSE" > pcloudy-ios-devices.json
+
           echo "Available iOS devices:"
           jq -r '
             .result.models[]?
@@ -413,16 +412,19 @@ jobs:
             | "\(.full_name) | \(.display_name // .name // "-") | iOS \(.version // "-")"
           ' pcloudy-ios-devices.json || true
 
-          FOUND=$(jq -r --arg D "$TARGET_DEVICE" '
-            [.result.models[]? | select(.full_name == $D and .available == true)] | length
-          ' pcloudy-ios-devices.json)
+          DEVICE=$(jq -r '
+            .result.models[]?
+            | select(.available == true)
+            | .full_name
+          ' pcloudy-ios-devices.json | head -n 1)
 
-          if [ "$FOUND" -eq 0 ]; then
-            echo "WARNING: Target device not available right now: $TARGET_DEVICE"
+          if [ -z "$DEVICE" ] || [ "$DEVICE" = "null" ]; then
+            echo "No available iOS device found"
             echo "available=false" >> "$GITHUB_OUTPUT"
           else
-            echo "Target device is available: $TARGET_DEVICE"
+            echo "Selected device: $DEVICE"
             echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "selected_device=$DEVICE" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Run iOS Appium Tests and Collect Observability
@@ -436,7 +438,7 @@ jobs:
           PCLOUDY_RESULTS_DIR: performance-results/observability
           PCLOUDY_APP_NAME: ${{ needs.upload-ipa-to-pcloudy.outputs.app_name }}
           PYTHONPATH: ${{ github.workspace }}/.github/tests
-          PCLOUDY_DEVICE_NAME: ${{ env.PCLOUDY_DEVICE_NAME }}
+          PCLOUDY_DEVICE_NAME: ${{ steps.devices.outputs.selected_device }}
           PCLOUDY_IOS_VERSION: ${{ env.PCLOUDY_IOS_VERSION }}
           PCLOUDY_APPIUM_VERSION: ${{ env.PCLOUDY_APPIUM_VERSION }}
           IOS_BUNDLE_ID: ${{ env.BUNDLE_ID }}
@@ -451,13 +453,12 @@ jobs:
         if: steps.devices.outputs.available != 'true'
         shell: bash
         run: |
-          echo "Skipping Appium tests because target iOS device is not available."
+          echo "Skipping Appium tests because no iOS device is available."
           {
             echo "## iOS Appium Test Status"
             echo ""
             echo "- **Status:** SKIPPED"
-            echo "- **Reason:** Target device not available"
-            echo "- **Device:** \`${{ env.PCLOUDY_DEVICE_NAME }}\`"
+            echo "- **Reason:** No available iOS device found"
           } >> "$GITHUB_STEP_SUMMARY"
           exit 0
 
