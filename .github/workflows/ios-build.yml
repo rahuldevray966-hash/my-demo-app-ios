@@ -4,16 +4,10 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - ${{ vars.DEFAULT_BRANCH || 'main' }}   # Repository variable se bhi le sakte ho
+      - main
 
-# ============================================================
-# GLOBAL VARIABLES – Change only here
-# ============================================================
 env:
-  # ---------- Branch ----------
-  TARGET_BRANCH: main                    # ← yahan change karo
-
-  # ---------- App / IPA ----------
+  TARGET_BRANCH: main
   APP_NAME: MyDemoApp
   IPA_ARTIFACT_NAME: MyDemoApp-iOS-IPA
   IPA_FILENAME: MyDemoApp.ipa
@@ -21,18 +15,12 @@ env:
   WORKSPACE: "My Demo App.xcworkspace"
   SCHEME: "My Demo App"
   APP_PRODUCT_NAME: "My Demo App"
-
-  # ---------- pCloudy Device ----------
   PCLOUDY_DEVICE_NAME: Apple_iPhone15_Ios_26.5.0_f5299
   PCLOUDY_IOS_VERSION: "26.5.0"
   PCLOUDY_APPIUM_VERSION: "3.8.0"
-
-  # ---------- pCloudy URLs ----------
   PCLOUDY_API_URL: https://device.pcloudy.com
   PCLOUDY_OBS_URL: https://observability-backend.pcloudy.com
   PCLOUDY_ORIGIN: https://observability-device.pcloudy.com
-
-  # ---------- Retention ----------
   IPA_RETENTION_DAYS: 90
   TEMP_ARTIFACT_RETENTION: 1
   REPORT_RETENTION_DAYS: 30
@@ -42,9 +30,6 @@ permissions:
   actions: read
 
 jobs:
-  # ============================================================
-  # JOB 1: Find a recent successful IPA
-  # ============================================================
   find-download-verify-ipa:
     name: Find, Download and Verify IPA
     runs-on: ubuntu-latest
@@ -122,9 +107,6 @@ jobs:
           path: ipa-work/${{ env.IPA_FILENAME }}
           retention-days: ${{ env.TEMP_ARTIFACT_RETENTION }}
 
-  # ============================================================
-  # JOB 2: Build new IPA (only when no reusable IPA found)
-  # ============================================================
   build-package-upload-ipa:
     name: Build, Package and Upload IPA
     runs-on: macos-15
@@ -174,9 +156,6 @@ jobs:
           path: ipa-work/${{ env.IPA_FILENAME }}
           retention-days: ${{ env.TEMP_ARTIFACT_RETENTION }}
 
-  # ============================================================
-  # JOB 3: Upload IPA to pCloudy → Resign → Instrument
-  # ============================================================
   upload-ipa-to-pcloudy:
     name: Upload IPA to pCloudy
     runs-on: ubuntu-latest
@@ -356,9 +335,6 @@ jobs:
           echo "instrumented_app=$APP_NAME" >> "$GITHUB_OUTPUT"
           echo "Using app for testing: $APP_NAME"
 
-  # ============================================================
-  # JOB 4: Run Appium tests + Observability
-  # ============================================================
   run-ios-appium-tests:
     name: Run iOS Appium Tests
     runs-on: ubuntu-latest
@@ -608,9 +584,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: ${{ env.TEMP_ARTIFACT_RETENTION }}
 
-  # ============================================================
-  # JOB 5: Always upload test reports
-  # ============================================================
   upload-test-reports:
     name: Upload Test Reports
     runs-on: ubuntu-latest
