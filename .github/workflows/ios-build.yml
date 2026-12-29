@@ -415,7 +415,10 @@ jobs:
           DEVICE=$(jq -r '
             .result.models[]?
             | select(.available == true)
-            | select((.version // "0") | tonumber >= 15)
+            | select(
+                (.version // "0") as $v
+                | ($v | split(".")[0] | tonumber) >= 15
+              )
             | .full_name
           ' pcloudy-ios-devices.json | head -n 1)
 
