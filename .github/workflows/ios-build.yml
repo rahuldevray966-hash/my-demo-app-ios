@@ -15,7 +15,7 @@ env:
   WORKSPACE: "My Demo App.xcworkspace"
   SCHEME: "My Demo App"
   APP_PRODUCT_NAME: "My Demo App"
-  #PCLOUDY_DEVICE_NAME: Apple_iPhone15_Ios_26.5.0_f5299
+  PCLOUDY_DEVICE_NAME: Apple_iPhone15_Ios_26.5.0_f5299
   PCLOUDY_IOS_VERSION: "26.5.0"
   PCLOUDY_APPIUM_VERSION: "3.8.0"
   PCLOUDY_API_URL: https://device.pcloudy.com
