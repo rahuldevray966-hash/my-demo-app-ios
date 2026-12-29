@@ -332,18 +332,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -f tests/ios_test.py
+          test -f .github/tests/ios_test.py
           echo "iOS test file found."
-          python -m py_compile tests/ios_test.py
+          python -m py_compile .github/tests/ios_test.py
 
-          if [ -f tests/pcloudy_observability.py ]; then
-            python -m py_compile tests/pcloudy_observability.py
+          if [ -f .github/tests/pcloudy_observability.py ]; then
+            python -m py_compile .github/tests/pcloudy_observability.py
             echo "pcloudy_observability.py found."
-          elif [ -f .github/automation/pcloudy_observability.py ]; then
-            python -m py_compile .github/automation/pcloudy_observability.py
-            echo "pcloudy_observability.py found in .github/automation."
           else
-            echo "WARNING: pcloudy_observability.py not found at expected paths."
+            echo "ERROR: pcloudy_observability.py not found at .github/tests/."
+            exit 1
           fi
 
       - name: Get Observability API Access Token
@@ -408,7 +406,7 @@ jobs:
           PCLOUDY_ORIGIN: https://observability-device.pcloudy.com
           PCLOUDY_RESULTS_DIR: performance-results/observability
           PCLOUDY_APP_NAME: ${{ needs.upload-ipa-to-pcloudy.outputs.app_name }}
-          PYTHONPATH: ${{ github.workspace }}/tests:${{ github.workspace }}/.github/automation
+          PYTHONPATH: ${{ github.workspace }}/.github/tests
           PCLOUDY_DEVICE_NAME: Apple_iPhone15_Ios_26.5.0_f5299
           PCLOUDY_IOS_VERSION: "26.5.0"
           PCLOUDY_APPIUM_VERSION: "3.8.0"
@@ -418,7 +416,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p performance-results/observability
-          pytest tests/ios_test.py -v -s --capture=tee-sys --junitxml=pytest-report.xml
+          pytest -c .github/tests/pytest.ini .github/tests/ios_test.py -v -s --capture=tee-sys --junitxml=pytest-report.xml
 
       - name: Skip Tests Because Device Unavailable
         if: steps.devices.outputs.available != 'true'
