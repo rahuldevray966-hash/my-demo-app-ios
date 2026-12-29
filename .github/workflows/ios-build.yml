@@ -391,53 +391,19 @@ jobs:
           echo "::add-mask::$TOKEN"
           echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
 
-      - name: Check Available iOS Devices
+      - name: Read Device from devices.json
         id: devices
-        env:
-          PCLOUDY_TOKEN: ${{ steps.observability_auth.outputs.token }}
         shell: bash
         run: |
           set -euo pipefail
-
-          RESPONSE=$(curl -fsS -X POST "${{ env.PCLOUDY_API_URL }}/api/devices" \
-            -H "Content-Type: application/json" \
-            -d "{\"token\":\"$PCLOUDY_TOKEN\",\"duration\":20,\"platform\":\"ios\",\"available_now\":true}")
-
-          echo "$RESPONSE" > pcloudy-ios-devices.json
-
-          echo "Available iOS devices:"
-          jq -r '
-            .result.models[]?
-            | select(.available == true)
-            | "\(.full_name) | \(.display_name // .name // "-") | iOS \(.version // "-")"
-          ' pcloudy-ios-devices.json || true
-
-          DEVICE=$(jq -r '
-            .result.models[]?
-            | select(.available == true)
-            | select(
-                (.version // "0") as $v
-                | ($v | split(".")[0] | tonumber) >= 15
-              )
-            | .full_name
-          ' pcloudy-ios-devices.json | head -n 1)
-
+          DEVICE=$(jq -r '.["pcloudy:options"].pCloudy_DeviceFullName' .github/tests/devices.json)
           if [ -z "$DEVICE" ] || [ "$DEVICE" = "null" ]; then
-            DEVICE=$(jq -r '
-              .result.models[]?
-              | select(.available == true)
-              | .full_name
-            ' pcloudy-ios-devices.json | head -n 1)
+            echo "Failed to read device from .github/tests/devices.json"
+            exit 1
           fi
-
-          if [ -z "$DEVICE" ] || [ "$DEVICE" = "null" ]; then
-            echo "No available iOS device found"
-            echo "available=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "Selected device: $DEVICE"
-            echo "available=true" >> "$GITHUB_OUTPUT"
-            echo "selected_device=$DEVICE" >> "$GITHUB_OUTPUT"
-          fi
+          echo "Device from devices.json: $DEVICE"
+          echo "selected_device=$DEVICE" >> "$GITHUB_OUTPUT"
+          echo "available=true" >> "$GITHUB_OUTPUT"
 
       - name: Run iOS Appium Tests and Collect Observability
         if: steps.devices.outputs.available == 'true'
@@ -460,19 +426,6 @@ jobs:
           set -euo pipefail
           mkdir -p performance-results/observability
           pytest -c .github/tests/pytest.ini .github/tests/ios_test.py -v -s --capture=tee-sys --junitxml=pytest-report.xml
-
-      - name: Skip Tests Because Device Unavailable
-        if: steps.devices.outputs.available != 'true'
-        shell: bash
-        run: |
-          echo "Skipping Appium tests because no iOS device is available."
-          {
-            echo "## iOS Appium Test Status"
-            echo ""
-            echo "- **Status:** SKIPPED"
-            echo "- **Reason:** No available iOS device found"
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit 0
 
       - name: Display Observability API Results (R1–R7)
         if: always()
@@ -593,7 +546,6 @@ jobs:
             pytest-report.xml
             app-screenshot.png
             performance-results/observability/**
-            pcloudy-ios-devices.json
           if-no-files-found: ignore
           retention-days: ${{ env.TEMP_ARTIFACT_RETENTION }}
 
