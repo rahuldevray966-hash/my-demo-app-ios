@@ -4,7 +4,38 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - main
+      - ${{ vars.DEFAULT_BRANCH || 'main' }}   # Repository variable se bhi le sakte ho
+
+# ============================================================
+# GLOBAL VARIABLES – Change only here
+# ============================================================
+env:
+  # ---------- Branch ----------
+  TARGET_BRANCH: main                    # ← yahan change karo
+
+  # ---------- App / IPA ----------
+  APP_NAME: MyDemoApp
+  IPA_ARTIFACT_NAME: MyDemoApp-iOS-IPA
+  IPA_FILENAME: MyDemoApp.ipa
+  BUNDLE_ID: com.saucelabs.mydemo.app.ios
+  WORKSPACE: "My Demo App.xcworkspace"
+  SCHEME: "My Demo App"
+  APP_PRODUCT_NAME: "My Demo App"
+
+  # ---------- pCloudy Device ----------
+  PCLOUDY_DEVICE_NAME: Apple_iPhone15_Ios_26.5.0_f5299
+  PCLOUDY_IOS_VERSION: "26.5.0"
+  PCLOUDY_APPIUM_VERSION: "3.8.0"
+
+  # ---------- pCloudy URLs ----------
+  PCLOUDY_API_URL: https://device.pcloudy.com
+  PCLOUDY_OBS_URL: https://observability-backend.pcloudy.com
+  PCLOUDY_ORIGIN: https://observability-device.pcloudy.com
+
+  # ---------- Retention ----------
+  IPA_RETENTION_DAYS: 90
+  TEMP_ARTIFACT_RETENTION: 1
+  REPORT_RETENTION_DAYS: 30
 
 permissions:
   contents: read
@@ -12,8 +43,7 @@ permissions:
 
 jobs:
   # ============================================================
-  # JOB 1: Find a recent successful IPA, download it, verify it,
-  # then upload it as a current-run artifact for downstream jobs.
+  # JOB 1: Find a recent successful IPA
   # ============================================================
   find-download-verify-ipa:
     name: Find, Download and Verify IPA
@@ -34,9 +64,11 @@ jobs:
           set -euo pipefail
           REPO="$GITHUB_REPOSITORY"
           CURRENT_RUN="$GITHUB_RUN_ID"
+          BRANCH="${{ env.TARGET_BRANCH }}"
           CUTOFF=$(date -u -d '90 days ago' '+%Y-%m-%dT%H:%M:%SZ')
 
-          RUNS=$(gh api "repos/$REPO/actions/runs?branch=main&status=success&per_page=100" --jq '.workflow_runs[] | [.id, .name, .created_at] | @tsv')
+          RUNS=$(gh api "repos/$REPO/actions/runs?branch=$BRANCH&status=success&per_page=100" \
+            --jq '.workflow_runs[] | [.id, .name, .created_at] | @tsv')
 
           FOUND_RUN=""
           while IFS=$'\t' read -r RUN_ID RUN_NAME CREATED_AT; do
@@ -45,7 +77,8 @@ jobs:
             [[ "$CREATED_AT" < "$CUTOFF" ]] && continue
 
             ARTIFACTS=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts")
-            EXISTS=$(echo "$ARTIFACTS" | jq -r '[.artifacts[] | select(.name == "MyDemoApp-iOS-IPA" and .expired == false)] | length')
+            EXISTS=$(echo "$ARTIFACTS" | jq -r --arg NAME "${{ env.IPA_ARTIFACT_NAME }}" \
+              '[.artifacts[] | select(.name == $NAME and .expired == false)] | length')
 
             if [ "$EXISTS" -gt 0 ]; then
               FOUND_RUN="$RUN_ID"
@@ -60,14 +93,14 @@ jobs:
           else
             echo "found=false" >> "$GITHUB_OUTPUT"
             echo "run_id=" >> "$GITHUB_OUTPUT"
-            echo "No unexpired IPA artifact found in last 90 days."
+            echo "No unexpired IPA artifact found in last 90 days on branch $BRANCH."
           fi
 
       - name: Download Recent Successful IPA Artifact
         if: steps.find_artifact.outputs.found == 'true'
         uses: actions/download-artifact@v4
         with:
-          name: MyDemoApp-iOS-IPA
+          name: ${{ env.IPA_ARTIFACT_NAME }}
           path: ipa-work
           repository: ${{ github.repository }}
           run-id: ${{ steps.find_artifact.outputs.run_id }}
@@ -78,19 +111,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -f ipa-work/MyDemoApp.ipa || { find ipa-work -type f; exit 1; }
-          ls -lh ipa-work/MyDemoApp.ipa
+          test -f "ipa-work/${{ env.IPA_FILENAME }}" || { find ipa-work -type f; exit 1; }
+          ls -lh "ipa-work/${{ env.IPA_FILENAME }}"
 
       - name: Upload Reused IPA for Downstream Jobs
         if: steps.find_artifact.outputs.found == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: IPA-For-pCloudy
-          path: ipa-work/MyDemoApp.ipa
-          retention-days: 1
+          path: ipa-work/${{ env.IPA_FILENAME }}
+          retention-days: ${{ env.TEMP_ARTIFACT_RETENTION }}
 
   # ============================================================
-  # JOB 2: Build/package/upload a new IPA only when no reusable IPA
+  # JOB 2: Build new IPA (only when no reusable IPA found)
   # ============================================================
   build-package-upload-ipa:
     name: Build, Package and Upload IPA
@@ -107,8 +140,8 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild \
-            -workspace "My Demo App.xcworkspace" \
-            -scheme "My Demo App" \
+            -workspace "${{ env.WORKSPACE }}" \
+            -scheme "${{ env.SCHEME }}" \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
@@ -119,30 +152,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          APP_PATH="build/Build/Products/Release-iphoneos/My Demo App.app"
+          APP_PATH="build/Build/Products/Release-iphoneos/${{ env.APP_PRODUCT_NAME }}.app"
           test -d "$APP_PATH"
           mkdir -p Payload ipa-work
           cp -R "$APP_PATH" Payload/
-          ditto -c -k --sequesterRsrc --keepParent Payload MyDemoApp.ipa
-          cp MyDemoApp.ipa ipa-work/MyDemoApp.ipa
-          ls -lh ipa-work/MyDemoApp.ipa
+          ditto -c -k --sequesterRsrc --keepParent Payload "${{ env.IPA_FILENAME }}"
+          cp "${{ env.IPA_FILENAME }}" "ipa-work/${{ env.IPA_FILENAME }}"
+          ls -lh "ipa-work/${{ env.IPA_FILENAME }}"
 
-      - name: Upload Newly Built IPA Artifact (90 Days)
+      - name: Upload Newly Built IPA Artifact (Long Retention)
         uses: actions/upload-artifact@v4
         with:
-          name: MyDemoApp-iOS-IPA
-          path: ipa-work/MyDemoApp.ipa
-          retention-days: 90
+          name: ${{ env.IPA_ARTIFACT_NAME }}
+          path: ipa-work/${{ env.IPA_FILENAME }}
+          retention-days: ${{ env.IPA_RETENTION_DAYS }}
 
       - name: Upload IPA for Downstream Jobs
         uses: actions/upload-artifact@v4
         with:
           name: IPA-For-pCloudy
-          path: ipa-work/MyDemoApp.ipa
-          retention-days: 1
+          path: ipa-work/${{ env.IPA_FILENAME }}
+          retention-days: ${{ env.TEMP_ARTIFACT_RETENTION }}
 
   # ============================================================
-  # JOB 3: Upload IPA to pCloudy, resign, instrument
+  # JOB 3: Upload IPA to pCloudy → Resign → Instrument
   # ============================================================
   upload-ipa-to-pcloudy:
     name: Upload IPA to pCloudy
@@ -163,11 +196,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -s downloaded-ipa/MyDemoApp.ipa
-          ls -lh downloaded-ipa/MyDemoApp.ipa
+          test -s "downloaded-ipa/${{ env.IPA_FILENAME }}"
+          ls -lh "downloaded-ipa/${{ env.IPA_FILENAME }}"
           python3 - <<'PYTHON'
-          import plistlib, zipfile
-          ipa = "downloaded-ipa/MyDemoApp.ipa"
+          import plistlib, zipfile, os
+          ipa = f"downloaded-ipa/{os.environ['IPA_FILENAME']}"
+          expected_bundle = os.environ['BUNDLE_ID']
           with zipfile.ZipFile(ipa) as z:
               plist_paths = [n for n in z.namelist()
                              if n.startswith("Payload/") and n.endswith(".app/Info.plist")]
@@ -177,8 +211,8 @@ jobs:
           bundle_id = info.get("CFBundleIdentifier", "")
           print("Original IPA Bundle ID:", bundle_id)
           print("App Name:", info.get("CFBundleName", "unknown"))
-          if bundle_id != "com.saucelabs.mydemo.app.ios":
-              raise SystemExit("Unexpected IPA Bundle ID; expected com.saucelabs.mydemo.app.ios")
+          if bundle_id != expected_bundle:
+              raise SystemExit(f"Unexpected IPA Bundle ID; expected {expected_bundle}")
           PYTHON
 
       - name: Get pCloudy Access Token
@@ -189,7 +223,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          RESPONSE=$(curl -fsS -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" https://device.pcloudy.com/api/access)
+          RESPONSE=$(curl -fsS -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" "${{ env.PCLOUDY_API_URL }}/api/access")
           echo "$RESPONSE" | jq '{code: .result.code}'
           TOKEN=$(echo "$RESPONSE" | jq -r '.result.token')
           CODE=$(echo "$RESPONSE" | jq -r '.result.code')
@@ -207,16 +241,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          RESPONSE=$(curl -fsS -H "Content-Type: application/json" -d "{\"token\":\"$PCLOUDY_TOKEN\",\"limit\":100,\"filter\":\"ipa\"}" https://device.pcloudy.com/api/drive)
+          RESPONSE=$(curl -fsS -H "Content-Type: application/json" \
+            -d "{\"token\":\"$PCLOUDY_TOKEN\",\"limit\":100,\"filter\":\"ipa\"}" \
+            "${{ env.PCLOUDY_API_URL }}/api/drive")
           CODE=$(echo "$RESPONSE" | jq -r '.result.code')
           [ "$CODE" = "200" ] || { echo "Failed to get pCloudy app list"; exit 1; }
 
-          APP_EXISTS=$(echo "$RESPONSE" | jq -r '[.result.files[]? | select(.file == "MyDemoApp.ipa")] | length')
+          APP_EXISTS=$(echo "$RESPONSE" | jq -r --arg F "${{ env.IPA_FILENAME }}" \
+            '[.result.files[]? | select(.file == $F)] | length')
           if [ "$APP_EXISTS" -gt 0 ]; then
-            echo "MyDemoApp.ipa already exists on pCloudy. Skipping upload."
+            echo "${{ env.IPA_FILENAME }} already exists on pCloudy. Skipping upload."
             echo "uploaded=false" >> "$GITHUB_OUTPUT"
           else
-            UPLOAD_RESPONSE=$(curl -fsS -X POST -F "file=@downloaded-ipa/MyDemoApp.ipa" -F "source_type=raw" -F "token=$PCLOUDY_TOKEN" -F "filter=all" https://device.pcloudy.com/api/upload_file)
+            UPLOAD_RESPONSE=$(curl -fsS -X POST \
+              -F "file=@downloaded-ipa/${{ env.IPA_FILENAME }}" \
+              -F "source_type=raw" \
+              -F "token=$PCLOUDY_TOKEN" \
+              -F "filter=all" \
+              "${{ env.PCLOUDY_API_URL }}/api/upload_file")
             echo "$UPLOAD_RESPONSE" | jq .
             UPLOAD_CODE=$(echo "$UPLOAD_RESPONSE" | jq -r '.result.code')
             [ "$UPLOAD_CODE" = "200" ] || { echo "pCloudy upload failed"; exit 1; }
@@ -230,7 +272,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          HTTP_CODE=$(curl -sS -o resign-initiate.json -w '%{http_code}' -X POST https://device.pcloudy.com/api/resign/initiate -H "Content-Type: application/json" -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\"}")
+          HTTP_CODE=$(curl -sS -o resign-initiate.json -w '%{http_code}' -X POST \
+            "${{ env.PCLOUDY_API_URL }}/api/resign/initiate" \
+            -H "Content-Type: application/json" \
+            -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"${{ env.IPA_FILENAME }}\"}")
           echo "Resign initiate HTTP status: $HTTP_CODE"
           cat resign-initiate.json | jq . || cat resign-initiate.json
           [ "$HTTP_CODE" = "200" ] || { echo "Resign initiate HTTP request failed"; exit 1; }
@@ -252,7 +297,10 @@ jobs:
         run: |
           set -euo pipefail
           for i in {1..40}; do
-            RESPONSE=$(curl -fsS -X POST https://device.pcloudy.com/api/resign/progress -H "Content-Type: application/json" -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\",\"resign_token\":\"$RESIGN_TOKEN\"}")
+            RESPONSE=$(curl -fsS -X POST \
+              "${{ env.PCLOUDY_API_URL }}/api/resign/progress" \
+              -H "Content-Type: application/json" \
+              -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"${{ env.IPA_FILENAME }}\",\"resign_token\":\"$RESIGN_TOKEN\"}")
             echo "$RESPONSE" | jq .
             STATUS=$(echo "$RESPONSE" | jq -r '.result.resign_status')
             CODE=$(echo "$RESPONSE" | jq -r '.result.code')
@@ -273,7 +321,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          HTTP_CODE=$(curl -sS -o resign-download.json -w '%{http_code}' -X POST https://device.pcloudy.com/api/resign/download -H "Content-Type: application/json" -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"MyDemoApp.ipa\",\"resign_token\":\"$RESIGN_TOKEN\"}")
+          HTTP_CODE=$(curl -sS -o resign-download.json -w '%{http_code}' -X POST \
+            "${{ env.PCLOUDY_API_URL }}/api/resign/download" \
+            -H "Content-Type: application/json" \
+            -d "{\"token\":\"$PCLOUDY_TOKEN\",\"filename\":\"${{ env.IPA_FILENAME }}\",\"resign_token\":\"$RESIGN_TOKEN\"}")
           echo "Resign download API HTTP status: $HTTP_CODE"
           cat resign-download.json | jq . || cat resign-download.json
           [ "$HTTP_CODE" = "200" ] || { echo "Resign download API request failed"; exit 1; }
@@ -286,7 +337,6 @@ jobs:
           fi
           echo "app_name=$APP_NAME" >> "$GITHUB_OUTPUT"
           echo "Fresh resigned app: $APP_NAME"
-          echo "pCloudy returned the resigned filename. This response alone does not prove the IPA bytes or resigned Bundle ID were downloaded/verified."
 
       - name: Instrument IPA for App Performance
         id: instrument
@@ -297,14 +347,17 @@ jobs:
         run: |
           set -euo pipefail
           echo "Starting App Performance Instrumentation for: $APP_NAME"
-          RESPONSE=$(curl -fsS -X POST https://device.pcloudy.com/api/app_instrumentation/initiate -H "Content-Type: application/json" -d "{\"token\":\"$PCLOUDY_TOKEN\",\"fileName\":\"$APP_NAME\",\"isImageInjection\":false,\"isBiometricAuth\":false}" || true)
+          RESPONSE=$(curl -fsS -X POST \
+            "${{ env.PCLOUDY_API_URL }}/api/app_instrumentation/initiate" \
+            -H "Content-Type: application/json" \
+            -d "{\"token\":\"$PCLOUDY_TOKEN\",\"fileName\":\"$APP_NAME\",\"isImageInjection\":false,\"isBiometricAuth\":false}" || true)
           echo "Instrumentation response:"
           echo "$RESPONSE" | jq . || echo "$RESPONSE"
           echo "instrumented_app=$APP_NAME" >> "$GITHUB_OUTPUT"
           echo "Using app for testing: $APP_NAME"
 
   # ============================================================
-  # JOB 4: Run Appium tests + collect observability + display R1-R7
+  # JOB 4: Run Appium tests + Observability
   # ============================================================
   run-ios-appium-tests:
     name: Run iOS Appium Tests
@@ -352,7 +405,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          RESPONSE=$(curl -fsS -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" https://device.pcloudy.com/api/access)
+          RESPONSE=$(curl -fsS -u "$PCLOUDY_USERNAME:$PCLOUDY_API_KEY" "${{ env.PCLOUDY_API_URL }}/api/access")
           TOKEN=$(echo "$RESPONSE" | jq -r '.result.token')
           CODE=$(echo "$RESPONSE" | jq -r '.result.code')
           if [ "$CODE" != "200" ] || [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
@@ -367,12 +420,12 @@ jobs:
         id: devices
         env:
           PCLOUDY_TOKEN: ${{ steps.observability_auth.outputs.token }}
-          TARGET_DEVICE: Apple_iPhone15_Ios_26.5.0_f5299
+          TARGET_DEVICE: ${{ env.PCLOUDY_DEVICE_NAME }}
         shell: bash
         run: |
           set -euo pipefail
 
-          RESPONSE=$(curl -fsS -X POST "https://device.pcloudy.com/api/devices" \
+          RESPONSE=$(curl -fsS -X POST "${{ env.PCLOUDY_API_URL }}/api/devices" \
             -H "Content-Type: application/json" \
             -d "{\"token\":\"$PCLOUDY_TOKEN\",\"duration\":20,\"platform\":\"ios\",\"available_now\":true}")
 
@@ -402,15 +455,15 @@ jobs:
           PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
           PCLOUDY_API_KEY: ${{ secrets.PCLOUDY_API_KEY }}
           PCLOUDY_TOKEN: ${{ steps.observability_auth.outputs.token }}
-          PCLOUDY_OBS_URL: https://observability-backend.pcloudy.com
-          PCLOUDY_ORIGIN: https://observability-device.pcloudy.com
+          PCLOUDY_OBS_URL: ${{ env.PCLOUDY_OBS_URL }}
+          PCLOUDY_ORIGIN: ${{ env.PCLOUDY_ORIGIN }}
           PCLOUDY_RESULTS_DIR: performance-results/observability
           PCLOUDY_APP_NAME: ${{ needs.upload-ipa-to-pcloudy.outputs.app_name }}
           PYTHONPATH: ${{ github.workspace }}/.github/tests
-          PCLOUDY_DEVICE_NAME: Apple_iPhone15_Ios_26.5.0_f5299
-          PCLOUDY_IOS_VERSION: "26.5.0"
-          PCLOUDY_APPIUM_VERSION: "3.8.0"
-          IOS_BUNDLE_ID: com.saucelabs.mydemo.app.ios
+          PCLOUDY_DEVICE_NAME: ${{ env.PCLOUDY_DEVICE_NAME }}
+          PCLOUDY_IOS_VERSION: ${{ env.PCLOUDY_IOS_VERSION }}
+          PCLOUDY_APPIUM_VERSION: ${{ env.PCLOUDY_APPIUM_VERSION }}
+          IOS_BUNDLE_ID: ${{ env.BUNDLE_ID }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
         shell: bash
         run: |
@@ -428,13 +481,10 @@ jobs:
             echo ""
             echo "- **Status:** SKIPPED"
             echo "- **Reason:** Target device not available"
-            echo "- **Device:** \`Apple_iPhone15_Ios_26.5.0_f5299\`"
+            echo "- **Device:** \`${{ env.PCLOUDY_DEVICE_NAME }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
           exit 0
 
-      # ============================================================
-      # DISPLAY R1–R7 OBSERVABILITY RESULTS
-      # ============================================================
       - name: Display Observability API Results (R1–R7)
         if: always()
         shell: bash
@@ -556,10 +606,10 @@ jobs:
             performance-results/observability/**
             pcloudy-ios-devices.json
           if-no-files-found: ignore
-          retention-days: 1
+          retention-days: ${{ env.TEMP_ARTIFACT_RETENTION }}
 
   # ============================================================
-  # JOB 5: Always upload test reports, even if tests fail
+  # JOB 5: Always upload test reports
   # ============================================================
   upload-test-reports:
     name: Upload Test Reports
@@ -582,4 +632,4 @@ jobs:
           name: MyDemoApp-iOS-Test-Reports
           path: reports/**
           if-no-files-found: ignore
-          retention-days: 30
+          retention-days: ${{ env.REPORT_RETENTION_DAYS }}
