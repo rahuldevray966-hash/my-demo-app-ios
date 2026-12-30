@@ -63,8 +63,6 @@ def create_driver():
 
     options.set_capability("platformName", "iOS")
     options.set_capability("appium:automationName", "XCUITest")
-    options.set_capability("appium:deviceName", DEVICE_NAME)
-    options.set_capability("appium:platformVersion", IOS_VERSION)
     options.set_capability("appium:bundleId", BUNDLE_ID)
     options.set_capability("appium:noReset", False)
     options.set_capability("appium:fullReset", True)
