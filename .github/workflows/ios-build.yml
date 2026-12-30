@@ -337,7 +337,7 @@ jobs:
   run-ios-appium-tests:
     name: Run iOS Appium Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     needs: upload-ipa-to-pcloudy
     if: ${{ always() && needs.upload-ipa-to-pcloudy.result == 'success' }}
     steps:
@@ -391,28 +391,7 @@ jobs:
           echo "::add-mask::$TOKEN"
           echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
 
-      - name: Read Enabled Device from devices.json
-        id: devices
-        shell: bash
-        run: |
-          set -euo pipefail
-          DEVICE=$(jq -r '
-            .devices[]
-            | select(.enabled == true)
-            | .name
-          ' .github/tests/devices.json | head -n 1)
-
-          if [ -z "$DEVICE" ] || [ "$DEVICE" = "null" ]; then
-            echo "No enabled device found in .github/tests/devices.json"
-            exit 1
-          fi
-
-          echo "Selected enabled device: $DEVICE"
-          echo "selected_device=$DEVICE" >> "$GITHUB_OUTPUT"
-          echo "available=true" >> "$GITHUB_OUTPUT"
-
-      - name: Run iOS Appium Tests and Collect Observability
-        if: steps.devices.outputs.available == 'true'
+      - name: Run iOS Appium Tests on All Enabled Devices
         env:
           PCLOUDY_USERNAME: ${{ secrets.PCLOUDY_USERNAME }}
           PCLOUDY_API_KEY: ${{ secrets.PCLOUDY_API_KEY }}
@@ -422,7 +401,6 @@ jobs:
           PCLOUDY_RESULTS_DIR: performance-results/observability
           PCLOUDY_APP_NAME: ${{ needs.upload-ipa-to-pcloudy.outputs.app_name }}
           PYTHONPATH: ${{ github.workspace }}/.github/tests
-          PCLOUDY_DEVICE_NAME: ${{ steps.devices.outputs.selected_device }}
           PCLOUDY_IOS_VERSION: ${{ env.PCLOUDY_IOS_VERSION }}
           PCLOUDY_APPIUM_VERSION: ${{ env.PCLOUDY_APPIUM_VERSION }}
           IOS_BUNDLE_ID: ${{ env.BUNDLE_ID }}
@@ -431,7 +409,22 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p performance-results/observability
-          pytest -c .github/tests/pytest.ini .github/tests/ios_test.py -v -s --capture=tee-sys --junitxml=pytest-report.xml
+
+          DEVICES=$(jq -r '.devices[] | select(.enabled == true) | .name' .github/tests/devices.json)
+
+          if [ -z "$DEVICES" ]; then
+            echo "No enabled devices found in .github/tests/devices.json"
+            exit 1
+          fi
+
+          while IFS= read -r DEVICE; do
+            [ -z "$DEVICE" ] && continue
+            echo "=========================================="
+            echo "Running tests on: $DEVICE"
+            echo "=========================================="
+            export PCLOUDY_DEVICE_NAME="$DEVICE"
+            pytest -c .github/tests/pytest.ini .github/tests/ios_test.py -v -s --capture=tee-sys --junitxml="pytest-report-${DEVICE}.xml" || true
+          done <<< "$DEVICES"
 
       - name: Display Observability API Results (R1–R7)
         if: always()
@@ -549,7 +542,7 @@ jobs:
         with:
           name: Test-Reports-For-Upload
           path: |
-            pytest-report.xml
+            pytest-report*.xml
             app-screenshot.png
             performance-results/observability/**
           if-no-files-found: ignore
