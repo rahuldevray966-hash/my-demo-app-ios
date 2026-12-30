@@ -391,17 +391,23 @@ jobs:
           echo "::add-mask::$TOKEN"
           echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
 
-      - name: Read Device from devices.json
+      - name: Read Enabled Device from devices.json
         id: devices
         shell: bash
         run: |
           set -euo pipefail
-          DEVICE=$(jq -r '.["pcloudy:options"].pCloudy_DeviceFullName' .github/tests/devices.json)
+          DEVICE=$(jq -r '
+            .devices[]
+            | select(.enabled == true)
+            | .name
+          ' .github/tests/devices.json | head -n 1)
+
           if [ -z "$DEVICE" ] || [ "$DEVICE" = "null" ]; then
-            echo "Failed to read device from .github/tests/devices.json"
+            echo "No enabled device found in .github/tests/devices.json"
             exit 1
           fi
-          echo "Device from devices.json: $DEVICE"
+
+          echo "Selected enabled device: $DEVICE"
           echo "selected_device=$DEVICE" >> "$GITHUB_OUTPUT"
           echo "available=true" >> "$GITHUB_OUTPUT"
 
