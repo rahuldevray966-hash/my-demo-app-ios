@@ -1,18 +1,12 @@
-
 {
-  "platformName": "iOS",
-  "appium:platformVersion": "26.5.0",
-  "appium:automationName": "XCUITest",
-  "appium:newCommandTimeout": 600,
-  "appium:launchTimeout": 90000,
-  "appium:acceptAlerts": true,
-  "appium:appiumVersion": "3.8.0",
-  "pcloudy:options": {
-    "pCloudy_DurationInMinutes": 19,
-    "pCloudy_DeviceFullName": "APPLE_iPhone15_iOS_26.5.0_f5299",
-    "pCloudy_WildNet": false,
-    "pCloudy_EnableVideo": true,
-    "pCloudy_EnablePerformanceData": true,
-    "pCloudy_EnableDeviceLogs": true
-  }
+  "devices": [
+    {
+      "name": "Apple_iPhone15_Ios_26.5.0_f5299",
+      "enabled": true
+    },
+    {
+      "name": "Apple_iPhone15ProMax_Ios_18.6.2_92d62",
+      "enabled": false
+    }
+  ]
 }
