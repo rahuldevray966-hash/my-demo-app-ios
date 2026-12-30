@@ -16,7 +16,7 @@ from pcloudy_observability import collect_observability
 
 BUNDLE_ID = os.getenv(
     "IOS_BUNDLE_ID",
-    "com.saucelabs.mydemo.app.ios"          # ← Change this if resigning changed the Bundle ID
+    "com.saucelabs.mydemo.app.ios"
 )
 
 DEVICE_NAME = os.getenv(
@@ -32,15 +32,12 @@ IOS_VERSION = os.getenv(
 PCLOUDY_USERNAME = os.environ["PCLOUDY_USERNAME"]
 PCLOUDY_API_KEY = os.environ["PCLOUDY_API_KEY"]
 
-# IMPORTANT: This must exactly match the IPA name uploaded in pCloudy
 PCLOUDY_APP_NAME = os.getenv(
     "PCLOUDY_APP_NAME",
-    "MyDemoApp_Resigned1797524304788.ipa"   # ← Use the exact resigned name that is uploaded
+    "MyDemoApp_Resigned1797524304788.ipa"
 )
 
-PCLOUDY_APPIUM_URL = (
-    "https://device.pcloudy.com/appiumcloud/wd/hub"
-)
+PCLOUDY_APPIUM_URL = "https://device.pcloudy.com/appiumcloud/wd/hub"
 
 OBSERVABILITY_RESULTS_DIR = os.getenv(
     "PCLOUDY_RESULTS_DIR",
@@ -64,41 +61,31 @@ def create_driver():
 
     options = XCUITestOptions()
 
-    # Basic iOS capabilities
     options.set_capability("platformName", "iOS")
     options.set_capability("appium:automationName", "XCUITest")
     options.set_capability("appium:deviceName", DEVICE_NAME)
     options.set_capability("appium:platformVersion", IOS_VERSION)
     options.set_capability("appium:bundleId", BUNDLE_ID)
-
-    # Very important for fixing "unknown to FrontBoard"
     options.set_capability("appium:noReset", False)
-    options.set_capability("appium:fullReset", True)      # ← Forces clean install every time
+    options.set_capability("appium:fullReset", True)
     options.set_capability("appium:newCommandTimeout", 600)
 
-    # pCloudy Authentication
     options.set_capability("pCloudy_Username", PCLOUDY_USERNAME)
     options.set_capability("pCloudy_ApiKey", PCLOUDY_API_KEY)
 
-    # App and Device (most important for installation)
     options.set_capability("pCloudy_ApplicationName", PCLOUDY_APP_NAME)
-    options.set_capability("pCloudy_DeviceName", DEVICE_NAME)
-    options.set_capability("pCloudy_DeviceVersion", IOS_VERSION)
+    options.set_capability("pCloudy_DeviceFullName", DEVICE_NAME)
     options.set_capability("pCloudy_DurationInMinutes", 20)
 
-    # Performance / Observability
     options.set_capability("pCloudy_EnablePerformanceData", True)
     options.set_capability("appPerformance", True)
     options.set_capability("pCloudy_EnableVideo", True)
     options.set_capability("pCloudy_EnableDeviceLogs", True)
     options.set_capability("pCloudy_EnableNetworkLogs", True)
 
-    # pCloudy Build Grouping
     options.set_capability("project", "MyDemoApp-iOS")
     options.set_capability("build", "Appium Build")
     options.set_capability("name", "iOS Performance Observability")
-
-    # Appium Version
     options.set_capability("appiumVersion", "3.8.0")
 
     print("\n===== pCloudy iOS Configuration =====")
@@ -136,7 +123,6 @@ def get_observability_session_id(driver):
 
     observability_session_id = None
 
-    # 1) Try mobile:prsession:id
     try:
         pr_result = driver.execute_script("mobile:prsession:id", {})
         print(f"mobile:prsession:id raw result: {pr_result!r}")
@@ -157,7 +143,6 @@ def get_observability_session_id(driver):
     except Exception as exc:
         print(f"WARNING: mobile:prsession:id failed (may not be supported): {exc}")
 
-    # 2) Fallback: mobile:session:id
     if not observability_session_id:
         try:
             session_id_result = driver.execute_script("mobile:session:id", {})
@@ -177,7 +162,6 @@ def get_observability_session_id(driver):
         except Exception as exc:
             print(f"WARNING: mobile:session:id failed: {exc}")
 
-    # 3) Final fallback
     if not observability_session_id and appium_driver_session_id:
         observability_session_id = str(appium_driver_session_id).strip()
         print(f"Using Appium driver.session_id as fallback: {observability_session_id}")
@@ -261,71 +245,46 @@ def test_app_lifecycle():
     observability_session_id = None
 
     try:
-        # ====================================================
-        # CREATE APPIUM SESSION
-        # ====================================================
         driver = create_driver()
 
-        # Capture session ID while driver session is active
         observability_session_id = get_observability_session_id(driver)
 
-        # ====================================================
-        # STEP 1 - APP LAUNCH AND INITIAL WAIT
-        # ====================================================
         execute_step(
             driver,
             "App Launch and Initial Wait",
             lambda: time.sleep(10)
         )
 
-        # ====================================================
-        # STEP 2 - BACKGROUND APPLICATION
-        # ====================================================
         execute_step(
             driver,
             "Background Application",
             lambda: driver.background_app(5)
         )
 
-        # ====================================================
-        # STEP 3 - ACTIVATE APPLICATION
-        # ====================================================
         execute_step(
             driver,
             "Activate Application",
             lambda: driver.activate_app(BUNDLE_ID)
         )
 
-        # ====================================================
-        # STEP 4 - WAIT AFTER FOREGROUND
-        # ====================================================
         execute_step(
             driver,
             "Wait After Foreground",
             lambda: time.sleep(5)
         )
 
-        # ====================================================
-        # STEP 5 - TERMINATE APPLICATION
-        # ====================================================
         execute_step(
             driver,
             "Terminate Application",
             lambda: driver.terminate_app(BUNDLE_ID)
         )
 
-        # ====================================================
-        # STEP 6 - RELAUNCH APPLICATION
-        # ====================================================
         execute_step(
             driver,
             "Relaunch Application",
             lambda: driver.activate_app(BUNDLE_ID)
         )
 
-        # ====================================================
-        # STEP 7 - WAIT AFTER RELAUNCH
-        # ====================================================
         execute_step(
             driver,
             "Wait After Relaunch",
@@ -335,9 +294,6 @@ def test_app_lifecycle():
         print("\nALL APP LIFECYCLE STEPS PASSED")
 
     finally:
-        # ====================================================
-        # CLOSE APPIUM SESSION
-        # ====================================================
         if driver is not None:
             print("\nClosing Appium session...")
             try:
@@ -346,16 +302,10 @@ def test_app_lifecycle():
             except Exception as exc:
                 print(f"Session close warning: {exc}")
 
-        # ====================================================
-        # WAIT 2 MINUTES FOR PCLOUDY OBSERVABILITY DATA UPLOAD
-        # ====================================================
         if observability_session_id:
             print("\nWaiting 120 seconds for pCloudy observability data processing...")
             time.sleep(120)
 
-        # ====================================================
-        # COLLECT OBSERVABILITY APIs
-        # ====================================================
         if observability_session_id:
             print("\n==========================================")
             print("Starting App Performance Observability APIs")
