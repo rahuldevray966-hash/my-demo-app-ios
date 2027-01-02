@@ -2,7 +2,7 @@ name: Build My Demo App
 on: 
   push:
     branches:
-      - main
+      - mainn
   pull_request:
   schedule:
     - cron:  '0 2 * * *'
