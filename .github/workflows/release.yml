@@ -2,10 +2,10 @@ name: Create Release for My Demo App
 on:
   pull_request:
     branches:
-      - main
+      - mainn
   push:
     branches:
-      - main
+      - mainn
     tags:
       - '*.*.*'
 
